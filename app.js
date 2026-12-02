@@ -1,0 +1,1081 @@
+'use strict';
+/* Preflop Drill — UI. All range math lives in core.js (window.PFD). */
+const P = window.PFD;
+const { ACTS, UNITS, STACKS, POS, SCEN, SCEN_NAME, HANDS, HAND, mix, isFold, played, fmtW } = P;
+// action colours (Palette 1): fold slate, call gold, raise blue, jam purple. Green/red are reserved for right/wrong.
+const HEX = ['#64748b', '#b07d00', '#2563eb', '#9333ea']; // gold deepened so white text reads (3.6:1)
+const INK = ['#fff', '#fff', '#fff', '#fff']; // white text on every action colour (user's choice)
+const TXT = a => (a ? `var(--t-${ACTS[a]})` : 'inherit'); // readable text colour per action, per theme
+const LABELS = {
+  open: ['Fold', 'Limp', 'Raise', 'Jam'], vs_raise: ['Fold', 'Call', '3-Bet', 'Jam'],
+  vs_3bet: ['Fold', 'Call', '4-Bet', 'Jam'], vs_4bet: ['Fold', 'Call', '5-Bet', 'Jam'],
+  vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
+};
+const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
+const APP_BUILD = 12; // keep in step with sw.js VERSION (pfd-v12)
+const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
+
+// ---------- helpers ----------
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+const clone = o => JSON.parse(JSON.stringify(o));
+const pct2 = x => x.toFixed(2) + '%';
+
+// ---------- state ----------
+const STORE = 'preflopDrill.v2';
+let lib;
+const DEFAULT_DRILL = { sets: [], stack: 'any', scen: 'any', hero: 'any', vil: 'any', grade: 'off', length: 20, deal: 'real', edge: true };
+const DEAL = { real: 'Real frequencies', border: 'Range + nearby folds', range: 'Range only' };
+
+function freshLib() {
+  const id = uid();
+  return { sets: [{ id, name: 'My Ranges', created: Date.now(), slots: {} }], history: [],
+    settings: { activeSetId: id, theme: 'auto', drill: { ...DEFAULT_DRILL, sets: [id] } } };
+}
+function normalizeSettings(l) {
+  const st = (l.settings ||= {});
+  if (!l.sets.some(s => s.id === st.activeSetId)) st.activeSetId = l.sets[0].id;
+  st.theme ||= 'auto';
+  st.drill = Object.assign({ ...DEFAULT_DRILL }, st.drill || {});
+  st.drill.sets = (st.drill.sets || []).filter(id => l.sets.some(s => s.id === id));
+  if (!st.drill.sets.length) st.drill.sets = [st.activeSetId];
+  if (!['off', 'low', 'high'].includes(st.drill.grade)) st.drill.grade = 'off';
+  if (!DEAL[st.drill.deal]) st.drill.deal = 'real';
+  if (typeof st.drill.edge !== 'boolean') st.drill.edge = true;
+}
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(P.serialize(lib))); }
+  catch (e) { toast('⚠️ Could not save: ' + e.message); }
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(STORE);
+    if (raw) {
+      const r = P.deserialize(JSON.parse(raw), uid);
+      if (r.errors && r.errors.length) console.warn('Stored data issues:', r.errors);
+      if (r.sets && r.sets.length) { lib = { sets: r.sets, history: r.history, settings: r.settings }; normalizeSettings(lib); return; }
+    }
+  } catch (e) { console.error(e); }
+  lib = freshLib();
+}
+const activeSet = () => lib.sets.find(s => s.id === lib.settings.activeSetId) || lib.sets[0];
+const setById = id => lib.sets.find(s => s.id === id);
+const setName = id => (setById(id) || { name: '(deleted set)' }).name;
+function applyTheme() { document.documentElement.dataset.theme = lib.settings.theme; }
+
+// ---------- UI primitives ----------
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 2800);
+}
+function openModal(html, bind) { $('#sheet').innerHTML = html; $('#modal').hidden = false; $('#sheet').scrollTop = 0; if (bind) bind($('#sheet')); }
+function closeModal() { $('#modal').hidden = true; $('#sheet').innerHTML = ''; }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); });
+
+/* In-app dialog. Replaces window.prompt/confirm, which some browsers suppress silently.
+   ask({title, message, input}) -> Promise: entered text | null (input mode), true | false (confirm mode). */
+const dlgEl = document.createElement('div');
+dlgEl.id = 'dlg'; dlgEl.className = 'modal dlg'; dlgEl.hidden = true;
+dlgEl.innerHTML = '<div class="sheet" id="dlgSheet" role="dialog" aria-modal="true" aria-labelledby="dlgTitle"></div>';
+document.body.appendChild(dlgEl);
+function ask({ title, message = '', input = null, ok = 'OK', cancel = 'Cancel', danger = false }) {
+  return new Promise(resolve => {
+    const sh = $('#dlgSheet');
+    sh.innerHTML = `<h2 id="dlgTitle">${esc(title)}</h2>${message ? `<p class="muted">${esc(message)}</p>` : ''}
+      ${input !== null ? `<input type="text" id="dlgInput" value="${esc(input)}" autocomplete="off" style="width:100%;font-size:16px">` : ''}
+      <div id="dlgErr" class="err"></div>
+      <div class="row" style="margin-top:12px"><button class="btn ${danger ? 'danger' : 'primary'}" id="dlgOk">${esc(ok)}</button><button class="btn" id="dlgCancel">${esc(cancel)}</button></div>`;
+    dlgEl.hidden = false;
+    const inp = $('#dlgInput');
+    const done = v => { dlgEl.hidden = true; sh.innerHTML = ''; resolve(v); };
+    $('#dlgOk').onclick = () => {
+      if (!inp) return done(true);
+      const v = inp.value.trim();
+      if (!v) { $('#dlgErr').textContent = 'Please enter a name.'; return; }
+      done(v);
+    };
+    $('#dlgCancel').onclick = () => done(inp ? null : false);
+    if (inp) { inp.focus(); inp.select(); inp.onkeydown = e => { if (e.key === 'Enter') $('#dlgOk').click(); else if (e.key === 'Escape') $('#dlgCancel').click(); }; }
+  });
+}
+
+/* Cell fill: explicit bars anchored at the cell's left edge, left→right raise, call, jam; width = stored weight.
+   view = 'all' | action index. Returns '' for a 100% fold. */
+function fillHTML(u, view) {
+  const acts = view === 'all' ? P.FILL_ORDER : [view];
+  let pos = 0, out = '';
+  for (const a of acts) {
+    if (!u[a]) continue;
+    const p = u[a] * 5; // units of 0.05 -> percent
+    out += `<i class="fill" data-a="${ACTS[a]}" style="left:${pos}%;width:${p}%;background:${HEX[a]}"></i>`;
+    pos += p;
+  }
+  return out;
+}
+function gridHTML(slot, o = {}) {
+  const view = o.view === undefined ? 'all' : o.view;
+  const cells = HANDS.map(h => {
+    if (!slot) return `<div class="cell" data-h="${h.name}"><span class="lbl">${h.name}</span></div>`;
+    const u = mix(slot, h.name); const fills = fillHTML(u, view);
+    const cls = ['cell'];
+    if (fills) cls.push('p');
+    if (h.name === o.highlight) cls.push('hl');
+    if (h.name === o.selected) cls.push('sel');
+    if (o.anom && o.anom[h.name]) cls.push('anom');
+    if (o.verified && o.verified.includes(h.name) && played(u)) cls.push('vok');
+    if (o.notInOpen && o.notInOpen.includes(h.name)) cls.push('nf');
+    return `<div class="${cls.join(' ')}" data-h="${h.name}">${fills}<span class="lbl">${h.name}</span></div>`;
+  }).join('');
+  const overlay = slot ? '' : `<div class="empty-overlay"><b>Not set</b><small>This slot is EMPTY</small></div>`;
+  return `<div class="grid${slot ? '' : ' empty'}${o.paint ? ' paint' : ''}">${cells}${overlay}</div>`;
+}
+function legendHTML(scen) {
+  const lab = LABELS[scen] || ACT_NAME;
+  return `<div class="legend">${P.FILL_ORDER.map(a => `<span><i style="background:${HEX[a]}"></i>${lab[a]}</span>`).join('')}<span><i style="background:var(--empty);border:1px solid var(--line)"></i>Fold</span></div>`;
+}
+function totalsHTML(slot, scen) {
+  const t = P.totals(slot); const lab = LABELS[scen];
+  return `<div class="totals">${[2, 1, 3, 0].map(a => `<div><b style="color:${TXT(a)}" data-total="${ACTS[a]}">${pct2(t[a])}</b>${lab[a]}</div>`).join('')}</div>`;
+}
+const pctU = units => units * 5 + '%'; // 0.05-step units -> percent (exact: 17 -> 85%)
+/* Stacked bar for one hand: only the actions it uses, raise | call | jam | fold, widths = weights, labelled in %.
+   chosen (optional) outlines the segment the player picked. */
+function freqBarHTML(u, scen, chosen) {
+  const lab = LABELS[scen];
+  return `<div class="freqbar" data-handbar>${[2, 1, 3, 0].filter(a => u[a]).map(a =>
+    `<div class="${a === chosen ? 'pick' : ''}" data-seg="${ACTS[a]}" style="width:${u[a] * 5}%;background:${HEX[a]};color:${INK[a]}">${u[a] >= 5 ? lab[a] + ' ' + pctU(u[a]) : u[a] >= 2 ? pctU(u[a]) : ''}</div>`).join('')}</div>`;
+}
+function chipsHTML(items, isOn, attr, o = {}) {
+  return `<div class="chips">${items.map(it => {
+    const v = typeof it === 'object' ? it.v : it; const l = typeof it === 'object' ? it.l : it;
+    const dis = o.disabled && o.disabled(v); const has = o.has && o.has(v);
+    return `<button class="chip${o.multi ? ' multi' : ''}${isOn(v) ? ' on' : ''}${has ? ' has' : ''}" data-${attr}="${esc(v)}"${dis ? ' disabled' : ''}>${esc(l)}</button>`;
+  }).join('')}</div>`;
+}
+const setSelectHTML = (id, selected) => `<select id="${id}">${lib.sets.map(s => `<option value="${s.id}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`;
+
+// ---------- tabs ----------
+let tab = 'drill';
+function showTab(t) {
+  tab = t;
+  document.querySelectorAll('nav#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  for (const v of ['drill', 'edit', 'sets', 'stats', 'more']) $('#v-' + v).hidden = v !== t;
+  render(); window.scrollTo(0, 0);
+}
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
+$('#setBadge').addEventListener('click', () => showTab('sets'));
+function render() {
+  document.body.classList.remove('has-resbar');
+  $('#setBadge').textContent = '🗂 ' + activeSet().name;
+  ({ drill: renderDrill, edit: renderEditor, sets: renderSets, stats: renderStats, more: renderMore })[tab]();
+}
+
+// =====================================================================
+// RANGE EDITOR
+// =====================================================================
+const ed = { stack: 100, scen: 'open', hero: 'EP2', vil: '-', caller: '-', view: 'all', mode: 'select', sel: null, paintAct: 2, paintW: UNITS, anom: false, err: '' };
+const undoStack = [];
+
+function fixEd() {
+  const heroes = P.heroesFor(ed.scen);
+  if (!heroes.includes(ed.hero)) ed.hero = heroes[0];
+  const vils = P.villainsFor(ed.scen, ed.hero);
+  if (!vils.includes(ed.vil)) ed.vil = vils[vils.length - 1];
+  const cs = P.callersFor(ed.scen, ed.vil, ed.hero);
+  if (!cs.includes(ed.caller)) ed.caller = cs[cs.length - 1];
+}
+const edKey = () => P.slotKey(ed.stack, ed.scen, ed.hero, ed.vil, ed.caller);
+const edSlot = () => activeSet().slots[edKey()] || null;
+function gotoSlot(setId, key) {
+  const p = P.parseKey(key); lib.settings.activeSetId = setId;
+  Object.assign(ed, { stack: p.stack, scen: p.scen, hero: p.hero, vil: p.vil, caller: p.caller, sel: null });
+  save(); showTab('edit');
+}
+
+function pushUndo(setId, key) {
+  const s = setById(setId).slots[key];
+  undoStack.push({ setId, key, prev: s ? clone(s) : null });
+  if (undoStack.length > 80) undoStack.shift();
+}
+function undo() {
+  const x = undoStack.pop(); if (!x) return;
+  const set = setById(x.setId); if (!set) return render();
+  if (x.prev) set.slots[x.key] = x.prev; else delete set.slots[x.key];
+  gotoSlot(x.setId, x.key); toast('Undone');
+}
+
+/* Hands in a vs-3bet slot that are not in hero's open range at that stack (same set). null = open range not set. */
+function notInOpen(set, key, slot) {
+  const p = P.parseKey(key);
+  if (p.scen !== 'vs_3bet' || !slot) return [];
+  const open = set.slots[P.slotKey(p.stack, 'open', p.hero, '-', '-')];
+  if (!open) return null;
+  return HANDS.filter(h => played(mix(slot, h.name)) && !played(mix(open, h.name))).map(h => h.name);
+}
+function liveAnomalies(slot) {
+  const an = P.anomalies(slot); const ver = (slot && slot.verified) || [];
+  for (const h of ver) delete an[h];
+  return an;
+}
+
+function renderEditor() {
+  fixEd();
+  const set = activeSet(); const key = edKey(); const slot = edSlot(); const lab = LABELS[ed.scen];
+  const anyFor = pred => Object.keys(set.slots).some(k => pred(P.parseKey(k)));
+  const nio = notInOpen(set, key, slot);
+  const an = slot && ed.anom ? liveAnomalies(slot) : null;
+  let h = `<div class="card">
+    <div class="chiplabel">Stack</div>${chipsHTML(STACKS.map(s => ({ v: s, l: s + 'bb' })), v => +v === ed.stack, 'stack', { has: v => anyFor(p => p.stack === +v) })}
+    <div class="chiplabel">Scenario</div>${chipsHTML(SCEN.map(s => ({ v: s.id, l: s.name })), v => v === ed.scen, 'scen', { has: v => anyFor(p => p.stack === ed.stack && p.scen === v) })}
+    <div class="chiplabel">Hero</div>${chipsHTML(POS, v => v === ed.hero, 'hero', { disabled: v => !P.villainsFor(ed.scen, v).length, has: v => anyFor(p => p.stack === ed.stack && p.scen === ed.scen && p.hero === v) })}
+    ${ed.scen === 'open' ? '' : `<div class="chiplabel">Villain — ${ed.scen === 'vs_3bet' || ed.scen === 'vs_5bet' ? '3-bettor' : ed.scen === 'vs_4bet' ? 'opener / 4-bettor' : 'raiser'}</div>
+      ${chipsHTML(POS, v => v === ed.vil, 'vil', { disabled: v => !P.villainsFor(ed.scen, ed.hero).includes(v), has: v => anyFor(p => p.stack === ed.stack && p.scen === ed.scen && p.hero === ed.hero && p.vil === v) })}`}
+    ${ed.scen === 'squeeze' ? `<div class="chiplabel">Caller</div>${chipsHTML(POS, v => v === ed.caller, 'caller', { disabled: v => !P.callersFor('squeeze', ed.vil, ed.hero).includes(v), has: v => !!set.slots[P.slotKey(ed.stack, ed.scen, ed.hero, ed.vil, v)] })}` : ''}
+  </div><div class="card">
+    <div class="statusbar"><b>${esc(P.prettyKey(key))}</b>${slot ? '<span class="pill set">SET</span>' : '<span class="pill empty">NOT SET</span>'}</div>`;
+  if (slot) {
+    h += totalsHTML(slot, ed.scen);
+    h += `<div class="row between" style="margin:6px 0">
+      <div class="seg">${[['all', 'All'], [2, lab[2]], [1, lab[1]], [3, lab[3]]].map(([v, l]) => `<button data-view="${v}" class="${String(ed.view) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg"><button data-mode="select" class="${ed.mode === 'select' ? 'on' : ''}">Select</button><button data-mode="paint" class="${ed.mode === 'paint' ? 'on' : ''}">Paint</button></div>
+    </div>
+    <label class="row muted" style="margin-bottom:6px"><input type="checkbox" id="anomT"${ed.anom ? ' checked' : ''}> Highlight anomalies${an ? ` — <b>${Object.keys(an).length}</b> flagged` : ''}</label>`;
+    if (ed.mode === 'paint') {
+      h += `<div class="card" style="background:var(--panel2);margin:6px 0">
+        <div class="row">${[2, 1, 3].map(a => `<button class="btn small${ed.paintAct === a ? ' on' : ''}" data-pact="${a}" style="border-left:6px solid ${HEX[a]}">${lab[a]}</button>`).join('')}
+          <button class="btn small${ed.paintAct === 0 ? ' on' : ''}" data-pact="0">Fold (clear)</button></div>
+        ${ed.paintAct ? weightEditorRow('pw', ed.paintAct, ed.paintW, lab[ed.paintAct]) : ''}
+        <div class="muted">Drag across cells. Sets ${ed.paintAct ? lab[ed.paintAct] + ' to the weight above; other actions stay unless they no longer fit' : 'cells to 100% fold'}.</div>
+      </div>`;
+    }
+  } else {
+    h += `<p class="muted">Nothing is stored here. This slot stays EMPTY and cannot be drilled until you create it.</p>`;
+  }
+  if (nio === null) h += `<div class="warn">⚑ Hero's ${ed.hero} open range at ${ed.stack}bb is not set, so this vs-3bet range can't be checked against it.</div>`;
+  else if (nio && nio.length) h += `<div class="warn">⚑ ${nio.length} hand${nio.length > 1 ? 's' : ''} not in your ${ed.hero} open range (kept, flagged ◥): ${nio.join(', ')}</div>`;
+  h += `<div id="edGrid" style="margin-top:6px">${gridHTML(slot, { view: ed.view === 'all' ? 'all' : +ed.view, paint: slot && ed.mode === 'paint', selected: ed.mode === 'select' ? ed.sel : null, anom: an, verified: slot && ed.anom ? slot.verified : null, notInOpen: nio || [] })}</div>${legendHTML(ed.scen)}`;
+  if (slot && ed.mode === 'select') h += selectedPanel(slot, nio, lab);
+  h += `<div class="row" style="margin-top:10px">${slot ? `
+      <button class="btn small" data-do="import">Import text</button>
+      <button class="btn small" data-do="text">Export text</button>
+      <button class="btn small" data-do="copyto">Copy to…</button>
+      <button class="btn small" data-do="copyfrom">Copy from…</button>
+      <button class="btn small" data-do="undo"${undoStack.length ? '' : ' disabled'}>↶ Undo</button>
+      <button class="btn small danger" data-do="delete">Delete</button>`
+    : `<button class="btn primary" data-do="create">Create (all fold)</button>
+      <button class="btn" data-do="import">Import text</button>
+      <button class="btn" data-do="copyfrom">Copy from…</button>
+      ${undoStack.length ? '<button class="btn small" data-do="undo">↶ Undo</button>' : ''}`}</div>`;
+  if (slot && ed.scen !== 'open') {
+    const sc = P.buildScript(key, slot);
+    h += `<label class="field" style="margin-top:10px"><span>Villain's bet in the drill (auto now shows: ${sc.facingAllIn ? 'ALL-IN' : 'a raise'})</span>
+      <select id="facing"><option value="auto">Auto (all-in when the bet is ≥45% of the stack, or ≤15bb call/fold ranges)</option>
+      <option value="raise"${slot.facing === 'raise' ? ' selected' : ''}>Always a raise</option><option value="jam"${slot.facing === 'jam' ? ' selected' : ''}>Always all-in</option></select></label>`;
+  }
+  h += '</div>';
+  $('#v-edit').innerHTML = h;
+  if (slot) bindEditorGrid();
+  bindWeightRows($('#v-edit'));
+  const at = $('#anomT'); if (at) at.onchange = () => { ed.anom = at.checked; renderEditor(); };
+  const fc = $('#facing'); if (fc) fc.onchange = () => { pushUndo(set.id, key); slot.facing = fc.value; save(); renderEditor(); };
+}
+
+function weightEditorRow(id, a, units, label) {
+  return `<div class="wedit" data-wrow="${id}" data-a="${a}"><span class="lab" style="color:${TXT(a)}">${esc(label)}</span>
+    <input type="range" min="0" max="1" step="0.05" value="${fmtW(units)}" aria-label="${esc(label)} weight">
+    <input type="number" min="0" max="1" step="0.05" value="${fmtW(units)}" inputmode="decimal" aria-label="${esc(label)} weight value"></div>`;
+}
+function selectedPanel(slot, nio, lab) {
+  if (!ed.sel) return `<p class="muted" style="margin-top:8px">Tap a cell to edit its weights.</p>`;
+  const h = ed.sel; const u = mix(slot, h); const an = P.anomalies(slot)[h]; const ver = (slot.verified || []).includes(h);
+  return `<div class="card" style="background:var(--panel2);margin-top:8px" id="selPanel">
+    <div class="row between"><b style="font-size:17px">${h}</b><span class="muted">${HAND[h].combos} combos · Fold ${fmtW(u[0])}</span></div>
+    ${[2, 1, 3].map(a => weightEditorRow('cell', a, u[a], lab[a])).join('')}
+    <div class="muted">Steps of 0.05. Fold = 1 − the others.</div>
+    ${ed.err ? `<div class="err">${esc(ed.err)}</div>` : ''}
+    ${nio && nio.includes(h) ? `<div class="warn">⚑ Not in your ${ed.hero} open range at ${ed.stack}bb.</div>` : ''}
+    ${an || ver ? `<div class="row" style="margin-top:6px">${an ? `<span class="warn grow">⚠ Plays ${fmtW(played(u))}, more than stronger ${an.name} (${fmtW(an.q)})</span>` : '<span class="muted grow">Marked verified genuine</span>'}
+      <button class="btn small" data-verify="${h}">${ver ? 'Unmark verified' : 'Verified genuine'}</button></div>` : ''}
+  </div>`;
+}
+
+function bindWeightRows(root) {
+  root.querySelectorAll('[data-wrow]').forEach(row => {
+    const a = +row.dataset.a; const range = row.querySelector('input[type=range]'); const num = row.querySelector('input[type=number]');
+    const commit = (str, fromSlider) => {
+      let units;
+      try { units = P.parseWeight(str); } catch (e) { ed.err = `${ACT_NAME[a]}: ${e.message}`; return renderErr(); }
+      if (row.dataset.wrow === 'pw') { ed.paintW = units; range.value = num.value = fmtW(units); ed.err = ''; return; }
+      const slot = edSlot(); const cur = mix(slot, ed.sel).slice();
+      const others = [1, 2, 3].filter(x => x !== a).reduce((s, x) => s + cur[x], 0);
+      if (others + units > UNITS) {
+        if (fromSlider) units = UNITS - others; // the slider simply can't go past the space left
+        else { ed.err = `${ed.sel}: ${ACT_NAME[a]} ${fmtW(units)} + other actions ${fmtW(others)} would exceed 1`; return renderErr(); }
+      }
+      if (cur[a] === units) { range.value = num.value = fmtW(units); return; }
+      pushUndo(lib.settings.activeSetId, edKey());
+      cur[a] = units; cur[0] = UNITS - (cur[1] + cur[2] + cur[3]);
+      if (isFold(cur)) delete slot.u[ed.sel]; else slot.u[ed.sel] = cur;
+      slot.updated = Date.now(); ed.err = ''; save(); renderEditor();
+    };
+    const renderErr = () => { renderEditor(); };
+    range.addEventListener('input', () => { num.value = (+range.value).toFixed(2); });
+    range.addEventListener('change', () => commit((+range.value).toFixed(2), true));
+    num.addEventListener('change', () => commit(num.value, false));
+  });
+}
+
+function paintUnits(u, a, units) {
+  if (a === 0) return P.FOLD();
+  const cur = u.slice(); cur[a] = units;
+  const others = [1, 2, 3].filter(x => x !== a); const room = UNITS - units;
+  const sumO = others.reduce((s, x) => s + cur[x], 0);
+  if (sumO > room) { // shrink other actions proportionally, in whole 0.05 steps
+    const raw = others.map(x => (cur[x] * room) / sumO); const fl = raw.map(Math.floor);
+    let rem = room - fl.reduce((s, x) => s + x, 0);
+    raw.map((x, i) => [x - fl[i], i]).sort((p, q) => q[0] - p[0]).forEach(([, i]) => { if (rem > 0) { fl[i]++; rem--; } });
+    others.forEach((x, i) => (cur[x] = fl[i]));
+  }
+  cur[0] = UNITS - (cur[1] + cur[2] + cur[3]);
+  return cur;
+}
+
+function bindEditorGrid() {
+  const grid = $('#edGrid .grid');
+  if (ed.mode === 'select') {
+    grid.addEventListener('click', e => { const c = e.target.closest('.cell'); if (!c) return; ed.sel = c.dataset.h; ed.err = ''; renderEditor(); const sp = $('#selPanel'); if (sp) sp.scrollIntoView({ block: 'nearest' }); });
+    return;
+  }
+  let painting = false, touched = null;
+  const apply = el => {
+    const cell = el && el.closest && el.closest('.cell'); if (!cell || !grid.contains(cell)) return;
+    const h = cell.dataset.h; if (touched.has(h)) return; touched.add(h);
+    const slot = edSlot(); const nu = paintUnits(mix(slot, h), ed.paintAct, ed.paintW);
+    if (isFold(nu)) delete slot.u[h]; else slot.u[h] = nu;
+    const fills = fillHTML(nu, ed.view === 'all' ? 'all' : +ed.view);
+    cell.classList.toggle('p', !!fills); cell.innerHTML = `${fills}<span class="lbl">${h}</span>`;
+  };
+  grid.addEventListener('pointerdown', e => {
+    const cell = e.target.closest('.cell'); if (!cell) return;
+    e.preventDefault(); pushUndo(lib.settings.activeSetId, edKey());
+    painting = true; touched = new Set(); grid.setPointerCapture(e.pointerId); apply(cell);
+  });
+  grid.addEventListener('pointermove', e => { if (painting) apply(document.elementFromPoint(e.clientX, e.clientY)); });
+  const end = () => { if (!painting) return; painting = false; edSlot().updated = Date.now(); save(); renderEditor(); };
+  grid.addEventListener('pointerup', end); grid.addEventListener('pointercancel', end);
+}
+
+$('#v-edit').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  const d = b.dataset; const set = activeSet(); const key = edKey();
+  if (d.stack) ed.stack = +d.stack;
+  else if (d.scen) ed.scen = d.scen;
+  else if (d.hero) ed.hero = d.hero;
+  else if (d.vil) ed.vil = d.vil;
+  else if (d.caller) ed.caller = d.caller;
+  else if (d.view) ed.view = d.view;
+  else if (d.mode) ed.mode = d.mode;
+  else if (d.pact) ed.paintAct = +d.pact;
+  else if (d.verify) {
+    const slot = edSlot(); pushUndo(set.id, key); slot.verified ||= [];
+    const i = slot.verified.indexOf(d.verify); i < 0 ? slot.verified.push(d.verify) : slot.verified.splice(i, 1); save();
+  } else if (d.do) {
+    switch (d.do) {
+      case 'create': pushUndo(set.id, key); set.slots[key] = { u: {}, facing: 'auto', verified: [], updated: Date.now() }; save(); break;
+      case 'delete':
+        return ask({ title: 'Delete this range?', message: `${P.prettyKey(key)} will become EMPTY (Not set). Undo can bring it back.`, ok: 'Delete', danger: true })
+          .then(ok => { if (!ok) return; pushUndo(set.id, key); delete set.slots[key]; save(); renderEditor(); });
+      case 'undo': return undo();
+      case 'import': return importDialog();
+      case 'copyto': return copyToDialog();
+      case 'copyfrom': return copyFromDialog();
+      case 'text': return textDialog(P.prettyKey(key), P.slotToText(edSlot()));
+    }
+  } else return;
+  if (d.stack || d.scen || d.hero || d.vil || d.caller) { ed.sel = null; ed.err = ''; }
+  renderEditor();
+});
+
+function textDialog(title, txt) {
+  openModal(`<h2>Text export</h2><div class="muted">${esc(title)}</div><textarea readonly id="t" style="min-height:200px">${esc(txt)}</textarea>
+    <div class="row"><button class="btn primary" id="cp">Copy</button><button class="btn" data-close>Close</button></div>`, root => {
+    $('#cp', root).onclick = () => navigator.clipboard.writeText(txt).then(() => toast('Copied'), () => { $('#t', root).select(); toast('Select and copy manually'); });
+  });
+}
+
+function importDialog() {
+  const set = activeSet(); const key = edKey(); const lab = LABELS[ed.scen];
+  openModal(`<h2>Import from text</h2><div class="muted">${esc(P.prettyKey(key))}</div>
+    <label class="field"><span>Action list to replace</span><select id="act">${[2, 1, 3].map(a => `<option value="${a}">${lab[a]}</option>`).join('')}</select></label>
+    <textarea id="txt" placeholder="AA, AKs, A3s:0.85, KQo:0.4"></textarea>
+    <div class="muted">Format <code>hand</code> or <code>hand:weight</code> (0–1, 0.05 steps; bare hand = 1.0). Shorthand <code>22+</code> <code>A2s+</code> <code>KTo+</code> <code>77-55</code> also works. Lines starting <code>Raise:</code> <code>Call:</code> <code>Jam:</code> replace that action's list. The chosen action's whole list is replaced; other actions are kept.</div>
+    <div id="pv"></div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="prev">Preview</button><button class="btn primary" id="ok" disabled>Confirm import</button><button class="btn" data-close>Cancel</button></div>`, root => {
+    let ready = null;
+    const preview = () => {
+      ready = null; $('#ok', root).disabled = true;
+      const res = P.parseImportText($('#txt', root).value, +$('#act', root).value);
+      const pv = $('#pv', root);
+      if (!Object.keys(res.lists).length && !res.errors.length) { pv.innerHTML = '<p class="err">Nothing to import.</p>'; return; }
+      if (res.errors.length) { pv.innerHTML = `<p class="err"><b>Rejected — fix these and preview again:</b><br>${res.errors.map(esc).join('<br>')}</p>`; return; }
+      const cur = set.slots[key] || null;
+      const ap = P.applyActionLists(cur, res.lists);
+      if (ap.errors.length) { pv.innerHTML = `<p class="err"><b>Rejected — weights for these hands would exceed 1:</b><br>${ap.errors.map(esc).join('<br>')}</p>`; return; }
+      const next = { u: ap.u, facing: cur ? cur.facing : 'auto', verified: cur ? cur.verified : [] };
+      const before = P.totals(cur), after = P.totals(next);
+      const nio = notInOpen(set, key, next);
+      pv.innerHTML = `<h3>Preview</h3>
+        <div class="muted">${Object.entries(res.lists).map(([a, l]) => `${lab[a]}: ${Object.keys(l).length} hands`).join(' · ')}</div>
+        <table style="width:100%;font-size:13px;margin:6px 0"><tr class="muted"><td></td><td>Before</td><td>After</td></tr>
+        ${[2, 1, 3, 0].map(a => `<tr><td style="color:${TXT(a)};font-weight:700">${lab[a]}</td><td>${cur ? pct2(before[a]) : '—'}</td><td><b data-after="${ACTS[a]}">${pct2(after[a])}</b></td></tr>`).join('')}</table>
+        ${nio === null ? `<div class="warn">⚑ ${ed.hero} open range not set — can't check these hands against it.</div>` : nio.length ? `<div class="warn">⚑ Kept but flagged — not in your ${ed.hero} open range: ${nio.join(', ')}</div>` : ''}
+        ${gridHTML(next, { notInOpen: nio || [] })}`;
+      ready = next; $('#ok', root).disabled = false;
+    };
+    $('#txt', root).oninput = () => { ready = null; $('#ok', root).disabled = true; };
+    $('#act', root).onchange = () => { ready = null; $('#ok', root).disabled = true; };
+    $('#prev', root).onclick = preview;
+    $('#ok', root).onclick = () => {
+      if (!ready) return;
+      pushUndo(set.id, key); ready.updated = Date.now(); set.slots[key] = ready; save(); closeModal(); renderEditor(); toast('Imported');
+    };
+  });
+}
+
+function slotPickerHTML(p, x) {
+  return `<div class="row"><label class="field grow"><span>Stack</span><select id="${x}st">${STACKS.map(s => `<option value="${s}"${s === p.stack ? ' selected' : ''}>${s}bb</option>`).join('')}</select></label>
+  <label class="field grow"><span>Scenario</span><select id="${x}sc">${SCEN.map(s => `<option value="${s.id}"${s.id === p.scen ? ' selected' : ''}>${s.name}</option>`).join('')}</select></label></div>
+  <div class="row"><label class="field grow"><span>Hero</span><select id="${x}h"></select></label>
+  <label class="field grow"><span>Villain</span><select id="${x}v"></select></label>
+  <label class="field grow"><span>Caller</span><select id="${x}c"></select></label></div>`;
+}
+function bindSlotPicker(root, p, x, onChange) {
+  const sc = $(`#${x}sc`, root), h = $(`#${x}h`, root), v = $(`#${x}v`, root), c = $(`#${x}c`, root), st = $(`#${x}st`, root);
+  const opt = (list, cur, pref) => { const ch = list.includes(cur) ? cur : list.includes(pref) ? pref : list[0]; return list.map(z => `<option value="${z}"${z === ch ? ' selected' : ''}>${z === '-' ? '—' : z}</option>`).join(''); };
+  const fill = () => {
+    h.innerHTML = opt(P.heroesFor(sc.value), h.value, p.hero);
+    v.innerHTML = opt(P.villainsFor(sc.value, h.value), v.value, p.vil);
+    c.innerHTML = opt(P.callersFor(sc.value, v.value, h.value), c.value, p.caller);
+    v.disabled = sc.value === 'open'; c.disabled = sc.value !== 'squeeze';
+    onChange && onChange();
+  };
+  [sc, h, v, c, st].forEach(el => (el.onchange = fill)); fill();
+  return () => P.slotKey(+st.value, sc.value, h.value, v.value, c.value);
+}
+
+function copyToDialog() {
+  const src = activeSet(); const sk = edKey();
+  openModal(`<h2>Copy this range to…</h2><div class="muted">From: ${esc(src.name)} · ${esc(P.prettyKey(sk))}</div>
+    <label class="field"><span>Target set</span>${setSelectHTML('tset', src.id)}</label>
+    ${slotPickerHTML(P.parseKey(sk), 't')}<div id="msg" class="muted"></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="ok">Copy</button><button class="btn" data-close>Cancel</button></div>`, root => {
+    let getKey;
+    const upd = () => { if (!getKey) return; const ts = setById($('#tset', root).value); const tk = getKey(); $('#msg', root).textContent = ts.slots[tk] ? `⚠ ${P.prettyKey(tk)} already has a range in "${ts.name}" — you'll be asked before it's overwritten.` : `Target is empty.`; };
+    getKey = bindSlotPicker(root, P.parseKey(sk), 't', upd); $('#tset', root).onchange = upd; upd();
+    $('#ok', root).onclick = async () => {
+      const ts = setById($('#tset', root).value); const tk = getKey();
+      if (ts.id === src.id && tk === sk) { toast('That is the same slot'); return; }
+      if (ts.slots[tk] && !(await ask({ title: 'Overwrite?', message: `${P.prettyKey(tk)} already has a range in "${ts.name}".`, ok: 'Overwrite', danger: true }))) return;
+      pushUndo(ts.id, tk); ts.slots[tk] = { ...clone(src.slots[sk]), updated: Date.now() };
+      save(); closeModal(); render(); toast(`Copied to ${ts.name}: ${P.prettyKey(tk)}`);
+    };
+  });
+}
+function copyFromDialog() {
+  const key = edKey();
+  openModal(`<h2>Copy a range into this slot</h2><div class="muted">Into: ${esc(P.prettyKey(key))}</div>
+    <label class="field"><span>Source set</span>${setSelectHTML('sset', lib.settings.activeSetId)}</label>
+    <label class="field"><span>Source slot (only slots that are set)</span><select id="skey"></select></label><div id="pv"></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="ok">Copy here</button><button class="btn" data-close>Cancel</button></div>`, root => {
+    const pv = () => { const s = setById($('#sset', root).value); const k = $('#skey', root).value; $('#pv', root).innerHTML = k ? totalsHTML(s.slots[k], P.parseKey(k).scen) + gridHTML(s.slots[k]) : ''; };
+    const fill = () => {
+      const s = setById($('#sset', root).value);
+      const keys = Object.keys(s.slots).filter(k => !(s.id === lib.settings.activeSetId && k === key)).sort(P.sortKeys);
+      $('#skey', root).innerHTML = keys.length ? keys.map(k => `<option value="${esc(k)}">${esc(P.prettyKey(k))}</option>`).join('') : '<option value="">(no slots set in this set)</option>';
+      pv();
+    };
+    $('#sset', root).onchange = fill; $('#skey', root).onchange = pv; fill();
+    $('#ok', root).onclick = async () => {
+      const s = setById($('#sset', root).value); const k = $('#skey', root).value; if (!k) return;
+      const set = activeSet();
+      if (set.slots[key] && !(await ask({ title: 'Overwrite?', message: 'This slot already has a range.', ok: 'Overwrite', danger: true }))) return;
+      pushUndo(set.id, key); set.slots[key] = { ...clone(s.slots[k]), updated: Date.now() };
+      save(); closeModal(); renderEditor(); toast('Copied');
+    };
+  });
+}
+
+// =====================================================================
+// DRILL
+// =====================================================================
+let drill = { phase: 'setup' };
+
+function poolFor(d) {
+  const out = [];
+  for (const sid of d.sets) {
+    const s = setById(sid); if (!s) continue;
+    for (const [k, slot] of Object.entries(s.slots)) {
+      const p = P.parseKey(k);
+      if (d.stack !== 'any' && p.stack !== +d.stack) continue;
+      if (d.scen !== 'any' && p.scen !== d.scen) continue;
+      if (d.hero !== 'any' && p.hero !== d.hero) continue;
+      if (d.vil !== 'any' && p.vil !== d.vil) continue;
+      out.push({ setId: sid, key: k, playable: HANDS.some(h => played(mix(slot, h.name))) });
+    }
+  }
+  return out;
+}
+function readback(d) {
+  const hero = d.hero === 'any' ? 'Any position' : d.hero;
+  const vil = d.scen === 'open' ? '' : d.vil === 'any' ? ' vs any villain' : ` vs ${d.vil}`;
+  return `${hero}${vil} · ${d.scen === 'any' ? 'Any scenario' : SCEN_NAME[d.scen]} · ${d.stack === 'any' ? 'Any stack' : d.stack + 'bb'}`;
+}
+function heroOk(d, h) { return d.scen === 'any' ? POS.some(() => SCEN.some(s => P.villainsFor(s.id, h).length)) : P.villainsFor(d.scen, h).length > 0; }
+function vilOk(d, v) {
+  const scens = d.scen === 'any' ? SCEN.map(s => s.id) : [d.scen]; const heroes = d.hero === 'any' ? POS : [d.hero];
+  return scens.some(sc => heroes.some(h => P.villainsFor(sc, h).includes(v)));
+}
+
+function renderDrill() {
+  if (drill.phase === 'play') return renderPlay();
+  if (drill.phase === 'done') return renderDone();
+  const d = lib.settings.drill; normalizeSettings(lib);
+  if (d.hero !== 'any' && !heroOk(d, d.hero)) d.hero = 'any';
+  if (d.vil !== 'any' && (d.scen === 'open' || !vilOk(d, d.vil))) d.vil = 'any';
+  const pool = poolFor(d); const live = pool.filter(x => x.playable); const dead = pool.length - live.length;
+  const pos = ['any', ...POS];
+  $('#v-drill').innerHTML = `<div class="card">
+    <h2>Drill setup</h2>
+    <div class="chiplabel">Sets — multi-select</div>${chipsHTML(lib.sets.map(s => ({ v: s.id, l: s.name })), v => d.sets.includes(v), 'dset', { multi: true })}
+    <div class="chiplabel">Stack</div>${chipsHTML(['any', ...STACKS].map(s => ({ v: s, l: s === 'any' ? 'Any' : s + 'bb' })), v => String(d.stack) === String(v), 'dstack')}
+    <div class="chiplabel">Scenario</div>${chipsHTML([{ v: 'any', l: 'Any' }, ...SCEN.map(s => ({ v: s.id, l: s.name }))], v => d.scen === v, 'dscen')}
+    <div class="chiplabel">Hero position</div>${chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.hero === v, 'dhero', { disabled: v => v !== 'any' && !heroOk(d, v) })}
+    <div class="chiplabel">Villain position</div>${d.scen === 'open' ? '<div class="muted">— (open: no villain)</div>' : chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.vil === v, 'dvil', { disabled: v => v !== 'any' && !vilOk(d, v) })}
+    <div class="row" style="margin-top:6px">
+      <label class="field grow"><span>Grading</span><select id="grade">
+        <option value="off"${d.grade === 'off' ? ' selected' : ''}>RNG Off — any played action is correct</option>
+        <option value="low"${d.grade === 'low' ? ' selected' : ''}>RNG Low — low roll = aggressive</option>
+        <option value="high"${d.grade === 'high' ? ' selected' : ''}>RNG High — high roll = aggressive</option></select></label>
+    </div>
+    <div class="chiplabel">Deal</div>${chipsHTML(Object.entries(DEAL).map(([v, l]) => ({ v, l })), v => d.deal === v, 'ddeal')}
+    <div class="muted" style="margin:-2px 0 4px">${{ real: 'Each session matches your range: if it raises 15%, about 15 of every 100 hands are raises and the rest folds — the same rhythm as the table.', border: 'Hands your range plays, plus the fold hands right next to them — the close decisions, not real frequencies.', range: 'Only hands your range plays. Fold is never the answer.' }[d.deal]}</div>
+    ${d.deal === 'real' ? `<label class="row" style="margin:2px 0 6px"><input type="checkbox" id="edgeT"${d.edge ? ' checked' : ''}> Extra practice on edge hands <span class="muted">(hands next to the line between play and fold come up 3× more; the raise/fold mix stays the same)</span></label>` : ''}
+    <div class="chiplabel">Session length</div>${chipsHTML([10, 20, 50, 0].map(n => ({ v: n, l: n ? n + ' hands' : 'Endless' })), v => +v === +d.length, 'dlen')}
+  </div>
+  <div class="readback" id="readback"><div class="muted">You will drill</div><div class="big">${esc(readback(d))}</div>
+    <div class="muted">Sets: ${d.sets.map(id => esc(setName(id))).join(', ') || 'none'} · ${GRADE[d.grade]} · ${DEAL[d.deal]}${d.deal === 'real' && d.edge ? ' + edge practice' : ''} · ${+d.length ? d.length + ' hands' : 'Endless'}</div>
+    <div style="margin-top:4px"><b>${live.length}</b> slot${live.length === 1 ? '' : 's'} in the pool${dead ? ` <span class="muted">(${dead} all-fold slot${dead > 1 ? 's' : ''} skipped — nothing to deal)</span>` : ''}</div>
+    ${live.length ? `<details style="margin-top:4px;text-align:left"><summary class="muted">Show slots</summary><div class="muted">${live.sort((a, b) => P.sortKeys(a.key, b.key)).map(x => esc(P.prettyKey(x.key)) + (d.sets.length > 1 ? ` <i>(${esc(setName(x.setId))})</i>` : '')).join('<br>')}</div></details>` : `<div class="muted">No set slots match. Empty slots can't be drilled — build them in Ranges.</div>`}
+    <button class="btn primary block" style="margin-top:8px" data-start${live.length ? '' : ' disabled'}>Start drill</button>
+  </div>`;
+  $('#grade').onchange = e => { d.grade = e.target.value; save(); renderDrill(); };
+  const et = $('#edgeT'); if (et) et.onchange = () => { d.edge = et.checked; save(); renderDrill(); };
+}
+
+function startDrill() {
+  const d = clone(lib.settings.drill);
+  const pool = poolFor(d).filter(x => x.playable); if (!pool.length) return;
+  drill = { phase: 'play', d, pool, n: 0, correct: 0, results: [], cur: null, queue: [] };
+  nextSpot();
+}
+/* Real frequencies: build the next block of deals. Slots are spread at random; within each slot the
+   action mix matches that slot's range (core.stratifiedDeals). Endless sessions refill in blocks of 100. */
+function fillQueue(k) {
+  const per = new Map();
+  for (let i = 0; i < k; i++) { const it = drill.pool[Math.floor(Math.random() * drill.pool.length)]; per.set(it, (per.get(it) || 0) + 1); }
+  const q = [];
+  for (const [it, n] of per) {
+    const slot = setById(it.setId).slots[it.key];
+    for (const x of P.stratifiedDeals(slot, n, Math.random, drill.d.edge ? 3 : 1)) q.push({ it, hand: x.hand, a: x.a });
+  }
+  for (let i = q.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [q[i], q[j]] = [q[j], q[i]]; }
+  drill.queue.push(...q);
+}
+function cardsFor(h) {
+  const sh = ['s', 'h', 'd', 'c'].sort(() => Math.random() - 0.5);
+  const a = P.RANKS[Math.min(h.i, h.j)], b = P.RANKS[Math.max(h.i, h.j)];
+  if (h.type === 'p') return [[a, sh[0]], [a, sh[1]]];
+  if (h.type === 's') return [[a, sh[0]], [b, sh[0]]];
+  return [[a, sh[0]], [b, sh[1]]];
+}
+function nextSpot() {
+  const { pool } = drill;
+  if (+drill.d.length && drill.n >= +drill.d.length) { drill.phase = 'done'; return renderDrill(); }
+  let it, hand, dealt = null;
+  if (drill.d.deal === 'real') {
+    if (!drill.queue.length) fillQueue(+drill.d.length || 100);
+    const q = drill.queue.shift(); it = q.it; hand = q.hand; dealt = q.a;
+  } else {
+    it = pool[Math.floor(Math.random() * pool.length)];
+    hand = P.dealHand(setById(it.setId).slots[it.key], Math.random, drill.d.deal);
+  }
+  const slot = setById(it.setId).slots[it.key];
+  drill.cur = { ...it, dealt, hand: hand.name, cards: cardsFor(hand), roll: 1 + Math.floor(Math.random() * 100), script: P.buildScript(it.key, slot), answered: false };
+  renderDrill(); window.scrollTo(0, 0);
+}
+
+/* 4-colour deck: whole face in the suit colour, white rank + suit. Suit glyphs are inline SVG filled white,
+   so iOS can never swap in a red emoji heart/diamond. */
+const SUIT_NAME = { s: 'spades', h: 'hearts', d: 'diamonds', c: 'clubs' };
+const RANK_NAME = { A: 'Ace', K: 'King', Q: 'Queen', J: 'Jack', T: 'Ten', 9: 'Nine', 8: 'Eight', 7: 'Seven', 6: 'Six', 5: 'Five', 4: 'Four', 3: 'Three', 2: 'Two' };
+const SUIT_SVG = {
+  h: '<path d="M50 90C21 67 5 50 5 31 5 16 16 6 30 6c9 0 16 5 20 13 4-8 11-13 20-13 14 0 25 10 25 25 0 19-16 36-45 59z"/>',
+  d: '<path d="M50 3 87 50 50 97 13 50z"/>',
+  s: '<path d="M50 4C36 24 8 39 8 60c0 13 10 22 22 22 7 0 13-3 17-8-1 10-5 16-13 21h32c-8-5-12-11-13-21 4 5 10 8 17 8 12 0 22-9 22-22C92 39 64 24 50 4z"/>',
+  c: '<circle cx="50" cy="28" r="19"/><circle cx="27" cy="57" r="19"/><circle cx="73" cy="57" r="19"/><circle cx="50" cy="52" r="11"/><path d="M45 56c-1 17-5 29-13 39h36c-8-10-12-22-13-39z"/>',
+};
+const suitSvg = (s, cls) => `<svg class="${cls}" viewBox="0 0 100 100" aria-hidden="true" focusable="false">${SUIT_SVG[s]}</svg>`;
+const validCard = c => typeof c === 'string' && /^[AKQJT2-9][shdc]$/.test(c);
+/* card = 'Ah' style; size = '' (full) | 'mini' */
+function cardHTML(card, size = '') {
+  const rk = card[0], s = card[1];
+  const r = rk === 'T' ? '10' : rk;
+  // colour = suit; small white corner rank, small suit marker in a darker shade of the face, large white rank
+  return `<div class="pc ${size} s-${s}" data-card="${card}" role="img" aria-label="${RANK_NAME[rk]} of ${SUIT_NAME[s]}">`
+    + `<span class="rk">${r}</span>${suitSvg(s, 'cs')}<span class="big${rk === 'T' ? ' ten' : ''}">${r}</span></div>`;
+}
+const handCardsHTML = (cards, size) => `<span class="hand-cards">${cards.filter(validCard).map(c => cardHTML(c, size)).join('')}</span>`;
+const ACT_WORD = { raise: 'Raise', '3bet': '3-Bet', '4bet': '4-Bet', '5bet': '5-Bet', jam: 'ALL-IN', call: 'Call', 'call-allin': 'Call (all-in)', fold: 'Fold' };
+function tableHTML(p, sc) {
+  const hIdx = POS.indexOf(p.hero);
+  const last = {}; for (const s of sc.steps) last[s.pos] = s;
+  const seats = POS.map((pos, i) => {
+    const k = (i - hIdx + 8) % 8; const ang = Math.PI / 2 + (k * 2 * Math.PI) / 8;
+    const x = 50 + 34 * Math.cos(ang), y = 50 + 40 * Math.sin(ang); // tighter ring so larger seat text fits at phone width
+    const s = last[pos]; let cls = '', line = '';
+    if (pos === p.hero) { cls = 'hero'; line = `${+(sc.stack - sc.contrib[pos]).toFixed(1)}bb`; }
+    else if (s && s.act === 'fold') { cls = 'fold'; line = 'fold'; }
+    else if (s) { cls = s.act === 'jam' ? 'jam' : s.act.startsWith('call') ? 'cal' : 'agg'; line = `${ACT_WORD[s.act]} ${s.amt}bb`; }
+    else if (sc.contrib[pos]) line = `${sc.contrib[pos]}bb`;
+    return `<div class="seat ${cls}" style="left:${x}%;top:${y}%">${pos}${pos === 'BTN' ? ' <span class="dl">Ⓓ</span>' : ''}<span class="act">${line}</span></div>`;
+  }).join('');
+  return `<div class="table"><div class="felt"><span>Pot</span><b data-pot>${sc.pot}bb</b>${sc.toCall > 0 ? `<span>to call ${sc.toCall}bb</span>` : ''}</div>${seats}</div>`;
+}
+function historyText(sc) {
+  const parts = []; let folds = [];
+  const flush = () => { if (folds.length) parts.push(`${folds.join(', ')} fold`); folds = []; };
+  for (const s of sc.steps) {
+    if (s.act === 'fold') { folds.push(s.pos); continue; }
+    flush(); parts.push(`<b>${s.pos} ${s.act === 'jam' ? 'goes ALL-IN ' + s.amt + 'bb' : ACT_WORD[s.act].toLowerCase() + 's ' + s.amt + 'bb'}</b>`);
+  }
+  flush();
+  return parts.join(' → ') || 'Blinds posted';
+}
+
+function renderPlay() {
+  const c = drill.cur; const p = P.parseKey(c.key); const slot = setById(c.setId).slots[c.key];
+  const u = mix(slot, c.hand); const lab = LABELS[p.scen].slice(); const sc = c.script; const mode = drill.d.grade;
+  const hasAggro = HANDS.some(h => { const x = mix(slot, h.name); return x[2] || x[3]; });
+  let acts = [3, 2, 1, 0]; // left -> right: Jam, Raise/Squeeze, Call, Fold (Call/Fold nearest the right thumb)
+  if (sc.facingAllIn && !hasAggro) { acts = [1, 0]; lab[1] = 'Call (all-in)'; }
+  if (p.scen === 'vs_5bet' && sc.facingAllIn) lab[1] = 'Call (all-in)';
+  const total = +drill.d.length;
+  let h = `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
+    <button class="btn small" data-end>End</button></div>
+  <div class="card spot" data-spot="${esc(c.key)}">
+    <div class="meta"><span class="tag stack">${p.stack}bb</span><span class="tag">${SCEN_NAME[p.scen]}</span>${drill.d.sets.length > 1 ? `<span class="tag">${esc(setName(c.setId))}</span>` : ''}</div>
+    ${tableHTML(p, sc)}
+    <div class="history" data-history>${historyText(sc)}</div>
+    <div class="muted">Effective stacks ${p.stack}bb · BB ante 1bb</div>
+    <div class="cards">${c.cards.map(([rk, s]) => cardHTML(rk + s)).join('')}</div>
+    <div class="muted">You: <b style="color:var(--text)" data-hand>${c.hand}</b> on the ${p.hero}</div>
+    ${mode !== 'off' ? `<div class="roll" data-roll>RNG ${c.roll}</div>` : ''}
+    <div class="actions${acts.length === 2 ? ' two' : ''}">${acts.map(a => `<button data-ans="${a}" style="background:${HEX[a]};color:${INK[a]}"${c.answered ? ' disabled' : ''} class="${c.answered && c.chosen === a ? 'picked' : ''}">${lab[a]}</button>`).join('')}</div>
+  </div>`;
+  if (c.answered) {
+    const playedActs = [2, 1, 3, 0].filter(a => u[a] > 0);
+    let why;
+    if (mode === 'off') {
+      // RNG Off: every action with weight > 0 is correct, Fold included
+      why = `${playedActs.map(a => `${lab[a]} ${pctU(u[a])}`).join(' / ')} — ${playedActs.length > 1 ? (playedActs.length === 2 ? 'both' : 'all') + ' correct' : 'correct play'}`;
+    } else {
+      const bands = P.rngBands(u, mode); const need = bands.find(b => c.roll >= b.lo && c.roll <= b.hi);
+      why = `Roll <b>${c.roll}</b> → needed <b>${lab[need.a]}</b> (${need.lo}–${need.hi}).<br><span class="muted">Bands: ${bands.map(b => `${lab[b.a]} ${b.lo}–${b.hi}`).join(' · ')}</span>`;
+    }
+    h += `<div class="card" id="fb">
+      <div class="result ${c.correct ? 'ok' : 'bad'}" data-result="${c.correct ? 'correct' : 'wrong'}">${c.correct ? '✓ Correct' : '✗ Wrong'} <span class="muted" style="font-size:14px;font-weight:400">— you chose ${lab[c.chosen]}</span></div>
+      <div data-why class="why">${handCardsHTML(c.cards.map(([rk, s]) => rk + s), 'mini')}<span><b>${c.hand}</b>: ${why}</span></div>
+      <div style="margin:6px 0">${freqBarHTML(u, p.scen, c.chosen)}</div>
+      <div class="muted" style="margin:8px 0 4px">Full chart for this spot:</div>
+      <div class="muted" style="margin-bottom:4px">${esc(P.prettyKey(c.key))}</div>
+      ${gridHTML(slot, { highlight: c.hand })}${legendHTML(p.scen)}
+      <div style="margin-top:8px" data-range-totals>${totalsHTML(slot, p.scen)}</div>
+    </div>`;
+  }
+  if (c.answered) {
+    const right = playedActsFor(u, mode, c.roll, lab);
+    h += `<div class="resbar ${c.correct ? 'ok' : 'bad'}" data-resbar="${c.correct ? 'correct' : 'wrong'}" role="status">
+      <div class="grow"><b>${c.correct ? '✓ Correct' : '✗ Wrong'}<span class="you"> — you chose ${lab[c.chosen]}</span></b>
+        <div class="hbrow"><span class="hn">${c.hand}</span>${freqBarHTML(u, p.scen, c.chosen)}</div>
+        ${mode !== 'off' ? `<small>${right}</small>` : ''}</div>
+      <button data-next>${+drill.d.length && drill.n >= +drill.d.length ? 'Finish' : 'Next →'}</button></div>`;
+  }
+  $('#v-drill').innerHTML = h;
+  document.body.classList.toggle('has-resbar', !!c.answered); // page stays where it is: no forced scroll
+}
+/* short summary for the result bar */
+function playedActsFor(u, mode, roll, lab) {
+  if (mode === 'off') return '';
+  const need = P.rngBands(u, mode).find(b => roll >= b.lo && roll <= b.hi);
+  return `Roll ${roll} → ${lab[need.a]} (${need.lo}–${need.hi})`;
+}
+function answer(a) {
+  const c = drill.cur; if (!c || c.answered) return;
+  const u = mix(setById(c.setId).slots[c.key], c.hand);
+  c.answered = true; c.chosen = a; c.correct = P.grade(u, a, drill.d.grade, c.roll);
+  drill.n++; if (c.correct) drill.correct++;
+  const cards = c.cards.map(([rk, s]) => rk + s);
+  drill.results.push({ key: c.key, setId: c.setId, hand: c.hand, cards, chosen: a, correct: c.correct, dealt: c.dealt });
+  const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: ACTS[a], correct: c.correct, mode: drill.d.grade };
+  if (drill.d.grade !== 'off') e.roll = c.roll;
+  lib.history.push(e); if (lib.history.length > 25000) lib.history.splice(0, lib.history.length - 25000);
+  save(); renderPlay();
+}
+/* Real-frequency sessions: show the hand mix that was dealt (by the action pool each hand was dealt from). */
+function mixLine(r) {
+  const dealt = r.filter(x => x.dealt !== null && x.dealt !== undefined); if (!dealt.length) return '';
+  const n = [0, 0, 0, 0]; dealt.forEach(x => n[x.dealt]++);
+  return `<div class="muted" data-mix style="margin-top:6px">Hands dealt: ${[2, 1, 3, 0].filter(a => n[a]).map(a => `${ACT_NAME[a]} ${n[a]}`).join(' · ')}</div>`;
+}
+function renderDone() {
+  const r = drill.results; const wrong = r.filter(x => !x.correct);
+  $('#v-drill').innerHTML = `<div class="card" style="text-align:center"><h2>Session complete</h2>
+    <div style="font-size:34px;font-weight:800">${drill.correct}/${drill.n}</div><div class="muted">${drill.n ? Math.round((drill.correct / drill.n) * 100) : 0}% · ${GRADE[drill.d.grade]}</div>${mixLine(r)}</div>
+    ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div></div>` : ''}
+    <div class="row"><button class="btn primary grow" data-again>Same drill again</button><button class="btn grow" data-setup>Change setup</button></div>`;
+}
+
+$('#v-drill').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  const d = b.dataset; const ds = lib.settings.drill;
+  if (d.ans !== undefined) return answer(+d.ans);
+  if (d.next !== undefined) return nextSpot();
+  if (d.end !== undefined) { drill.phase = drill.n ? 'done' : 'setup'; return renderDrill(); }
+  if (d.start !== undefined) return startDrill();
+  if (d.again !== undefined) return startDrill();
+  if (d.setup !== undefined) { drill = { phase: 'setup' }; return renderDrill(); }
+  if (d.dset) { const i = ds.sets.indexOf(d.dset); i < 0 ? ds.sets.push(d.dset) : ds.sets.length > 1 ? ds.sets.splice(i, 1) : toast('Pick at least one set'); }
+  else if (d.dstack) ds.stack = d.dstack === 'any' ? 'any' : +d.dstack;
+  else if (d.dscen) ds.scen = d.dscen;
+  else if (d.dhero) ds.hero = d.dhero;
+  else if (d.dvil) ds.vil = d.dvil;
+  else if (d.dlen !== undefined) ds.length = +d.dlen;
+  else if (d.ddeal) ds.deal = d.ddeal;
+  else return;
+  save(); renderDrill();
+});
+document.addEventListener('keydown', e => {
+  if (tab !== 'drill' || drill.phase !== 'play' || !$('#modal').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const k = e.key.toLowerCase(); const map = { 1: 0, 2: 1, 3: 2, 4: 3, f: 0, c: 1, r: 2, j: 3 };
+  const c = drill.cur;
+  if (!c.answered && k in map && document.querySelector(`[data-ans="${map[k]}"]`)) { e.preventDefault(); answer(map[k]); }
+  else if (c.answered && (k === 'enter' || k === ' ' || k === 'n')) { e.preventDefault(); nextSpot(); }
+});
+
+// =====================================================================
+// SETS
+// =====================================================================
+function uniqueName(base) { let n = base, i = 2; while (lib.sets.some(s => s.name === n)) n = `${base} (${i++})`; return n; }
+function renderSets() {
+  const act = lib.settings.activeSetId;
+  $('#v-sets').innerHTML = `<div class="card"><div class="row between"><h2>Range sets</h2><button class="btn small primary" data-s="new">+ New empty set</button></div>
+    <div class="list">${lib.sets.map(s => {
+      const n = Object.keys(s.slots).length;
+      return `<div class="item" data-setrow="${esc(s.name)}"><div class="grow"><div class="name">${esc(s.name)} ${s.id === act ? '<span class="badge-active">EDITING</span>' : ''}</div>
+        <div class="muted">${n} slot${n === 1 ? '' : 's'} set · all others EMPTY</div>
+        <div class="row" style="margin-top:5px">
+          ${s.id === act ? '' : `<button class="btn small primary" data-s="use" data-id="${s.id}">Edit this set</button>`}
+          <button class="btn small" data-s="slots" data-id="${s.id}">Slots</button>
+          <button class="btn small" data-s="rename" data-id="${s.id}">Rename</button>
+          <button class="btn small" data-s="dup" data-id="${s.id}">Duplicate</button>
+          <button class="btn small" data-s="text" data-id="${s.id}">Text</button>
+          <button class="btn small danger" data-s="del" data-id="${s.id}">Delete</button>
+        </div></div></div>`;
+    }).join('')}</div></div>
+    <div class="card"><h2>Merge two sets</h2><p class="muted">Makes a new set with the union of both sets' slots. Where both have the same slot with different ranges, you choose which wins for each one.</p>
+      <button class="btn" data-s="merge"${lib.sets.length < 2 ? ' disabled' : ''}>Merge sets…</button></div>
+    <div class="card"><h2>Copy one slot</h2><p class="muted">Open the slot in Ranges and use <b>Copy to…</b> — any set, stack, scenario or positions.</p></div>`;
+}
+$('#v-sets').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  const s = b.dataset.id && setById(b.dataset.id);
+  switch (b.dataset.s) {
+    case 'new': {
+      const name = await ask({ title: 'New set', message: 'Every slot in the new set starts EMPTY.', input: uniqueName('New set'), ok: 'Create set' });
+      if (!name) return;
+      const ns = { id: uid(), name: name.trim(), created: Date.now(), slots: {} };
+      lib.sets.push(ns); lib.settings.activeSetId = ns.id; toast(`Created "${ns.name}" — all slots empty`); break;
+    }
+    case 'use': lib.settings.activeSetId = s.id; break;
+    case 'slots': return slotsDialog(s);
+    case 'rename': {
+      const name = await ask({ title: 'Rename set', message: 'Ranges and drill history stay with this set.', input: s.name, ok: 'Rename' });
+      if (!name) return;
+      s.name = name.trim(); toast('Renamed — ranges and history kept'); break;
+    }
+    case 'dup': {
+      const ns = { id: uid(), name: uniqueName(s.name + ' copy'), created: Date.now(), slots: clone(s.slots) };
+      lib.sets.splice(lib.sets.indexOf(s) + 1, 0, ns); toast('Duplicated'); break;
+    }
+    case 'text': {
+      const keys = Object.keys(s.slots).sort(P.sortKeys);
+      return textDialog(s.name, keys.map(k => `## ${P.prettyKey(k)}\n${P.slotToText(s.slots[k])}`).join('\n\n') || '(no slots set)');
+    }
+    case 'del': {
+      if (lib.sets.length === 1) { toast('You need at least one set'); return; }
+      if (!(await ask({ title: `Delete "${s.name}"?`, message: `Its ${Object.keys(s.slots).length} slots will be deleted. Drill history is kept.`, ok: 'Delete set', danger: true }))) return;
+      lib.sets = lib.sets.filter(x => x !== s); normalizeSettings(lib); break;
+    }
+    case 'merge': return mergeDialog();
+    default: return;
+  }
+  save(); render();
+});
+function slotsDialog(s) {
+  const keys = Object.keys(s.slots).sort(P.sortKeys);
+  openModal(`<h2>${esc(s.name)}</h2><div class="muted">${keys.length} slots set. Tap one to edit.</div>
+    <div class="list">${keys.map(k => { const t = P.totals(s.slots[k]); return `<div class="item"><button class="btn small grow" style="text-align:left" data-k="${esc(k)}">${esc(P.prettyKey(k))}</button><span class="muted">${(100 - t[0]).toFixed(1)}%</span></div>`; }).join('') || '<p class="muted">Every slot is EMPTY.</p>'}</div>
+    <button class="btn" data-close style="margin-top:8px">Close</button>`, root => {
+    root.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => { closeModal(); gotoSlot(s.id, b.dataset.k); }));
+  });
+}
+const sameSlot = (x, y) => JSON.stringify(HANDS.map(h => mix(x, h.name))) === JSON.stringify(HANDS.map(h => mix(y, h.name))) && (x.facing || 'auto') === (y.facing || 'auto');
+function mergeDialog() {
+  const other = lib.sets.find(s => s.id !== lib.settings.activeSetId);
+  openModal(`<h2>Merge sets</h2>
+    <div class="row"><label class="field grow"><span>Set A</span>${setSelectHTML('ma', lib.settings.activeSetId)}</label>
+    <label class="field grow"><span>Set B</span>${setSelectHTML('mb', other.id)}</label></div>
+    <label class="field"><span>New set name</span><input type="text" id="nm"></label>
+    <div id="body"></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="ok" disabled>Create merged set</button><button class="btn" data-close>Cancel</button></div>`, root => {
+    let choice = {}; let conflicts = [];
+    const build = () => {
+      const a = setById($('#ma', root).value), b = setById($('#mb', root).value);
+      if (!$('#nm', root).dataset.t) $('#nm', root).value = uniqueName(`${a.name} + ${b.name}`);
+      choice = {};
+      if (a === b) { $('#body', root).innerHTML = '<p class="err">Pick two different sets.</p>'; return upd(); }
+      const all = [...new Set([...Object.keys(a.slots), ...Object.keys(b.slots)])].sort(P.sortKeys);
+      conflicts = all.filter(k => a.slots[k] && b.slots[k] && !sameSlot(a.slots[k], b.slots[k]));
+      const same = all.filter(k => a.slots[k] && b.slots[k]).length - conflicts.length;
+      $('#body', root).innerHTML = `<p class="muted">${all.length} slots in the union · ${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'}${same ? ` · ${same} identical in both` : ''}.</p>
+        ${conflicts.length ? `<div class="row"><b class="grow">Choose a winner for each conflict</b><button class="btn small" data-all="a">All A</button><button class="btn small" data-all="b">All B</button></div>
+        ${conflicts.map(k => { const ta = P.totals(a.slots[k]), tb = P.totals(b.slots[k]); return `<div class="conflict need" data-c="${esc(k)}"><b>${esc(P.prettyKey(k))}</b>
+          <div class="row" style="margin-top:4px"><button class="btn small grow" data-pick="a">A: ${esc(a.name)} (${(100 - ta[0]).toFixed(2)}% played)</button>
+          <button class="btn small grow" data-pick="b">B: ${esc(b.name)} (${(100 - tb[0]).toFixed(2)}% played)</button></div></div>`; }).join('')}` : ''}`;
+      root.querySelectorAll('[data-pick]').forEach(btn => (btn.onclick = () => { choice[btn.closest('[data-c]').dataset.c] = btn.dataset.pick; upd(); }));
+      root.querySelectorAll('[data-all]').forEach(btn => (btn.onclick = () => { conflicts.forEach(k => (choice[k] = btn.dataset.all)); upd(); }));
+      upd();
+    };
+    const upd = () => {
+      root.querySelectorAll('[data-c]').forEach(el => {
+        const ch = choice[el.dataset.c]; el.classList.toggle('need', !ch);
+        el.querySelectorAll('[data-pick]').forEach(btn => btn.classList.toggle('on', btn.dataset.pick === ch));
+      });
+      const a = $('#ma', root).value, b = $('#mb', root).value;
+      $('#ok', root).disabled = a === b || conflicts.some(k => !choice[k]);
+    };
+    $('#nm', root).oninput = () => ($('#nm', root).dataset.t = 1);
+    $('#ma', root).onchange = build; $('#mb', root).onchange = build; build();
+    $('#ok', root).onclick = () => {
+      const a = setById($('#ma', root).value), b = setById($('#mb', root).value);
+      if (conflicts.some(k => !choice[k])) return;
+      const slots = {};
+      for (const k of new Set([...Object.keys(a.slots), ...Object.keys(b.slots)])) {
+        const pick = a.slots[k] && b.slots[k] ? (conflicts.includes(k) ? (choice[k] === 'a' ? a : b) : a) : a.slots[k] ? a : b;
+        slots[k] = clone(pick.slots[k]);
+      }
+      const ns = { id: uid(), name: ($('#nm', root).value || '').trim() || uniqueName('Merged set'), created: Date.now(), slots };
+      lib.sets.push(ns); save(); closeModal(); render(); toast(`Created "${ns.name}" with ${Object.keys(slots).length} slots`);
+    };
+  });
+}
+
+// =====================================================================
+// STATS
+// =====================================================================
+let statsSet = 'all';
+function renderStats() {
+  const hist = lib.history.filter(e => statsSet === 'all' || e.set === statsSet);
+  const group = fn => { const m = {}; for (const e of hist) { const k = fn(e); (m[k] ||= { n: 0, c: 0 }); m[k].n++; if (e.correct) m[k].c++; } return m; };
+  const table = (m, order, label) => {
+    const rows = order.filter(k => m[k]);
+    return rows.length ? rows.map(k => { const r = m[k]; const acc = r.c / r.n; return `<div class="stat"><span>${esc(label(k))}</span><div class="bar"><i style="width:${acc * 100}%;background:${acc >= 0.8 ? 'var(--ok)' : acc >= 0.6 ? 'var(--warn)' : 'var(--bad)'}"></i></div><b>${Math.round(acc * 100)}%</b></div><div class="muted" style="text-align:right;margin-top:-4px;font-size:11px">${r.c}/${r.n}</div>`; }).join('') : '<p class="muted">No hands yet.</p>';
+  };
+  const byScen = group(e => P.parseKey(e.slot).scen), byStack = group(e => P.parseKey(e.slot).stack), byPos = group(e => P.parseKey(e.slot).hero);
+  const spots = {};
+  for (const e of hist) {
+    const k = e.set + '#' + e.slot; const s = (spots[k] ||= { set: e.set, slot: e.slot, n: 0, miss: 0, hands: {} });
+    s.n++; if (!e.correct) { s.miss++; s.hands[e.hand] = (s.hands[e.hand] || 0) + 1; }
+  }
+  const leaks = Object.values(spots).filter(s => s.miss).sort((a, b) => b.miss - a.miss || a.n - b.n).slice(0, 15);
+  const tot = hist.length, ok = hist.filter(e => e.correct).length;
+  $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">All sets</option>${lib.sets.map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+      <div><b style="font-size:22px">${tot ? Math.round((ok / tot) * 100) : 0}%</b> <span class="muted">correct over ${tot} hands</span></div></div>
+    <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
+        <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
+    <div class="card"><h2>By scenario</h2>${table(byScen, SCEN.map(s => s.id), k => SCEN_NAME[k])}</div>
+    <div class="card"><h2>By stack</h2>${table(byStack, STACKS.map(String), k => k + 'bb')}</div>
+    <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
+    <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
+  $('#sset').onchange = e => { statsSet = e.target.value; renderStats(); };
+}
+$('#v-stats').addEventListener('click', e => {
+  const b = e.target.closest('[data-leak]'); if (!b) return;
+  const [sid, key] = b.dataset.leak.split('#');
+  if (!setById(sid)) { toast('That set was deleted'); return; }
+  gotoSlot(sid, key);
+});
+
+// =====================================================================
+// MORE: backup, theme
+// =====================================================================
+// =====================================================================
+// UPDATES: check on every open / return to the app; apply automatically (never mid-drill).
+// =====================================================================
+let swReg = null, updateWaiting = false;
+async function latestBuild() { // the server's current build number, read from sw.js, bypassing every cache
+  const t = await (await fetch('sw.js?check=' + Date.now(), { cache: 'no-store' })).text();
+  const m = t.match(/pfd-v(\d+)/); return m ? +m[1] : null;
+}
+function applyUpdate() { reloading = true; location.reload(); }
+function showUpdateBar() {
+  updateWaiting = true;
+  if ($('#updBar')) return;
+  const b = document.createElement('button'); b.id = 'updBar'; b.className = 'updbar';
+  b.textContent = 'Update ready — tap to apply (your ranges are kept)';
+  b.onclick = applyUpdate; document.body.appendChild(b);
+}
+async function setupUpdates() {
+  if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) reloadForUpdate(); });
+  try { swReg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }); } catch (e) { return; }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+  window.addEventListener('pageshow', e => { if (e.persisted) checkForUpdate(); });
+  checkForUpdate();
+}
+let reloading = false, checking = false;
+function reloadForUpdate() {
+  if (reloading) return;
+  if (drill.phase === 'play') return showUpdateBar(); // never wipe a session in progress
+  reloading = true; location.reload();
+}
+/* Doesn't rely on the 'controllerchange' event alone (WebKit may not fire it): asks the server which build is
+   current, installs it, waits until it's active, then reloads. Guarded so a host serving mismatched files
+   can't cause a reload loop (at most one automatic reload per target build per session). */
+async function checkForUpdate() {
+  if (!swReg || checking || reloading) return;
+  checking = true;
+  try {
+    const n = await latestBuild();
+    if (!n || n <= APP_BUILD) return;
+    if (sessionStorage.getItem('pfdReloadFor') === String(n)) return;
+    try { await swReg.update(); } catch (e) { /* still try below */ }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      if (!swReg.installing && !swReg.waiting && swReg.active && (await caches.keys()).includes('pfd-v' + n)) break;
+      await new Promise(r => setTimeout(r, 300));
+    }
+    try { sessionStorage.setItem('pfdReloadFor', String(n)); } catch (e) { /* ignore */ }
+    reloadForUpdate();
+  } catch (e) { /* offline: try again next time */ } finally { checking = false; }
+}
+async function forceRefresh() {
+  // Data lives in localStorage, which this does not touch.
+  const btn = $('[data-x=force]'); if (btn) { btn.disabled = true; btn.textContent = 'Updating…'; }
+  try {
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k); // drop the offline copy
+    const reg = swReg || ('serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null);
+    if (reg) {
+      await reg.update(); // fetch sw.js from the server; installs a newer build if there is one
+      const nw = reg.installing || reg.waiting;
+      if (nw) await new Promise(r => { nw.addEventListener('statechange', () => { if (nw.state === 'activated' || nw.state === 'redundant') r(); }); setTimeout(r, 10000); });
+    }
+    // Re-download the app files. While the service worker is in control these go through it (always revalidated);
+    // cache: 'reload' also replaces any copy in the browser's own HTTP cache.
+    await Promise.all(['./', 'index.html', 'styles.css', 'core.js', 'app.js', 'manifest.webmanifest'].map(u => fetch(u, { cache: 'reload' })));
+  } catch (e) { /* reload anyway */ }
+  location.reload();
+}
+
+function renderMore() {
+  const nSlots = lib.sets.reduce((s, x) => s + Object.keys(x.slots).length, 0);
+  $('#v-more').innerHTML = `<div class="card"><h2>Backup & transfer</h2>
+      <p class="muted">Everything lives on this phone only (${lib.sets.length} sets, ${nSlots} slots, ${lib.history.length} logged hands). The JSON export is your backup — it includes drill history.</p>
+      <div class="row"><button class="btn primary" data-x="export">Export library (.json)</button><button class="btn" data-x="import">Import library…</button></div>
+      <input type="file" id="file" accept="application/json,.json,text/plain" hidden></div>
+    <div class="card" id="verCard"><h2>App version</h2>
+      <div>This phone is running <b data-build-now>build ${APP_BUILD}</b>. <span id="verStatus" class="muted">Checking the server…</span></div>
+      <p class="muted">Updates install automatically when you open the app. If something looks out of date, Force refresh re-downloads the app. Your ranges and history are not affected.</p>
+      <div class="row"><button class="btn" data-x="force">Force refresh</button></div></div>
+    <div class="card"><h2>Appearance</h2><div class="seg" style="display:inline-flex">${['auto', 'dark', 'light'].map(t => `<button data-theme="${t}" class="${lib.settings.theme === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
+    <div class="card"><h2>Danger zone</h2><button class="btn danger" data-x="wipe">Erase everything on this device</button></div>
+    <p class="muted" style="text-align:center">Preflop Drill · <b data-build>build ${APP_BUILD}</b> · works offline · no account</p>`;
+  $('#file').onchange = onImportFile;
+  latestBuild().then(n => {
+    const el = $('#verStatus'); if (!el) return;
+    if (n === null) el.textContent = '';
+    else if (n > APP_BUILD) { el.innerHTML = `<b style="color:var(--warn)">Build ${n} is available.</b>`; $('[data-x=force]').classList.add('primary'); $('[data-x=force]').textContent = `Update to build ${n}`; }
+    else el.textContent = '✓ Up to date.';
+  }).catch(() => { const el = $('#verStatus'); if (el) el.textContent = 'Offline — can’t check right now.'; });
+}
+function exportLibrary() {
+  const json = JSON.stringify(P.serialize(lib), null, 1);
+  const name = `preflop-library-${new Date().toISOString().slice(0, 10)}.json`;
+  const blob = new Blob([json], { type: 'application/json' });
+  const file = typeof File === 'function' ? new File([blob], name, { type: 'application/json' }) : null;
+  if (file && navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
+    navigator.share({ files: [file], title: name }).catch(err => { if (err.name !== 'AbortError') download(blob, name); });
+  } else download(blob, name);
+}
+function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+function onImportFile(e) {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  f.text().then(txt => {
+    let r;
+    try { r = P.deserialize(JSON.parse(txt), uid); } catch (err) { r = { errors: ['Not valid JSON: ' + err.message] }; }
+    if (r.errors.length) {
+      return openModal(`<h2>Import rejected</h2><p class="muted">Nothing was changed. Fix these ${r.errors.length} item(s) in the file and try again:</p>
+        <div class="err" style="max-height:50vh;overflow:auto">${r.errors.map(esc).join('<br>')}</div><button class="btn" data-close style="margin-top:8px">OK</button>`);
+    }
+    const n = r.sets.reduce((s, x) => s + Object.keys(x.slots).length, 0);
+    openModal(`<h2>Import library</h2><p>${r.sets.length} set(s), ${n} slots, ${r.history.length} logged hands. All valid.</p>
+      <div class="list">${r.sets.map(s => `<div class="item">${esc(s.name)} <span class="muted">${Object.keys(s.slots).length} slots</span></div>`).join('')}</div>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="add">Add as new sets</button><button class="btn danger" id="rep">Replace everything</button><button class="btn" data-close>Cancel</button></div>`, root => {
+      $('#add', root).onclick = () => {
+        const idMap = {};
+        for (const s of r.sets) { if (setById(s.id)) { idMap[s.id] = uid(); s.id = idMap[s.id]; } s.name = uniqueName(s.name); lib.sets.push(s); }
+        for (const h of r.history) { if (idMap[h.set]) h.set = idMap[h.set]; if (setById(h.set)) lib.history.push(h); }
+        lib.history.sort((x, y) => x.t - y.t);
+        save(); closeModal(); render(); toast(`Added ${r.sets.length} set(s)`);
+      };
+      $('#rep', root).onclick = async () => {
+        if (!(await ask({ title: 'Replace everything?', message: 'Your current sets, ranges and history will be replaced by this file.', ok: 'Replace', danger: true }))) return;
+        lib = { sets: r.sets, history: r.history, settings: { ...r.settings } }; normalizeSettings(lib); applyTheme();
+        drill = { phase: 'setup' }; undoStack.length = 0; save(); closeModal(); render(); toast('Library replaced');
+      };
+    });
+  });
+}
+$('#v-more').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.theme) { lib.settings.theme = b.dataset.theme; applyTheme(); save(); return renderMore(); }
+  switch (b.dataset.x) {
+    case 'export': return exportLibrary();
+    case 'force': return forceRefresh();
+    case 'import': return $('#file').click();
+    case 'wipe':
+      if (!(await ask({ title: 'Erase everything?', message: 'ALL sets, ranges and drill history on this device will be deleted. Export first if you want a backup.', ok: 'Erase everything', danger: true }))) return;
+      lib = freshLib(); drill = { phase: 'setup' }; undoStack.length = 0; applyTheme(); save(); render(); toast('Erased');
+  }
+});
+
+// ---------- boot ----------
+load(); applyTheme(); render();
+setupUpdates();
+window.__app = { get lib() { return lib; }, save, render, cardHTML, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };

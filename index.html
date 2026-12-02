@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="theme-color" content="#12151c" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Preflop Drill">
+<title>Preflop Drill</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand">Preflop Drill</div>
+  <button id="setBadge" class="set-badge" data-goto="sets"></button>
+</header>
+
+<main>
+  <section id="v-drill" class="view"></section>
+  <section id="v-edit" class="view" hidden></section>
+  <section id="v-sets" class="view" hidden></section>
+  <section id="v-stats" class="view" hidden></section>
+  <section id="v-more" class="view" hidden></section>
+</main>
+
+<nav id="tabs">
+  <button data-tab="drill" class="on"><span>🎯</span>Drill</button>
+  <button data-tab="edit"><span>▦</span>Ranges</button>
+  <button data-tab="sets"><span>🗂</span>Sets</button>
+  <button data-tab="stats"><span>📈</span>Stats</button>
+  <button data-tab="more"><span>⚙︎</span>More</button>
+</nav>
+
+<div id="modal" class="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
