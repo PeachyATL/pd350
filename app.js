@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 14; // keep in step with sw.js VERSION (pfd-v14)
+const APP_BUILD = 15; // keep in step with sw.js VERSION (pfd-v15)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -25,7 +25,7 @@ const pct2 = x => x.toFixed(2) + '%';
 // ---------- state ----------
 const STORE = 'preflopDrill.v2';
 let lib;
-const DEFAULT_DRILL = { sets: [], stack: 'any', scen: 'any', hero: 'any', vil: 'any', grade: 'off', length: 20, deal: 'real', edge: true };
+const DEFAULT_DRILL = { sets: [], stack: 'any', scen: 'any', hero: 'any', vil: 'any', grade: 'off', length: 20, deal: 'real', edge: true, mode: 'practice' };
 const DEAL = { real: 'Real frequencies', border: 'Range + nearby folds', range: 'Range only' };
 
 function freshLib() {
@@ -43,6 +43,8 @@ function normalizeSettings(l) {
   if (!['off', 'low', 'high'].includes(st.drill.grade)) st.drill.grade = 'off';
   if (!DEAL[st.drill.deal]) st.drill.deal = 'real';
   if (typeof st.drill.edge !== 'boolean') st.drill.edge = true;
+  if (!['practice', 'test'].includes(st.drill.mode)) st.drill.mode = 'practice';
+  if (typeof st.trouble !== 'boolean') st.trouble = true; // Trouble Spot warnings: default ON
 }
 function save() {
   try { localStorage.setItem(STORE, JSON.stringify(P.serialize(lib))); }
@@ -632,6 +634,11 @@ function coversText(cov) {
   }).join(' · ')} <span class="muted">(${uniq(Object.values(by[h]).flatMap(x => [...x.stack])).sort((a, b) => a - b).map(x => x + 'bb').join(', ')})</span>`).join('<br>');
 }
 let setupMsg = '';
+/* Trouble Spots (derived from history; see core.troubleMap) */
+const troubleGetMix = (set, slot, hand) => { const s = setById(set), sl = s && s.slots[slot]; return sl ? mix(sl, hand) : null; };
+const troubleAll = () => P.troubleMap(lib.history, troubleGetMix);
+const troubleOf = (set, slot, hand) => troubleAll().get(P.troubleKey(set, slot, hand)) || null;
+const warningsOn = d => lib.settings.trouble && d.mode !== 'test';
 
 function renderDrill() {
   if (drill.phase === 'play') return renderPlay();
@@ -662,10 +669,12 @@ function renderDrill() {
     <div class="chiplabel">Deal</div>${chipsHTML(Object.entries(DEAL).map(([v, l]) => ({ v, l })), v => d.deal === v, 'ddeal')}
     <div class="muted" style="margin:-2px 0 4px">${{ real: 'Each session matches your range: if it raises 15%, about 15 of every 100 hands are raises and the rest folds — the same rhythm as the table.', border: 'Hands your range plays, plus the fold hands right next to them — the close decisions, not real frequencies.', range: 'Only hands your range plays. Fold is never the answer.' }[d.deal]}</div>
     ${d.deal === 'real' ? `<label class="row" style="margin:2px 0 6px"><input type="checkbox" id="edgeT"${d.edge ? ' checked' : ''}> Extra practice on edge hands <span class="muted">(hands next to the line between play and fold come up 3× more; the raise/fold mix stays the same)</span></label>` : ''}
+    <div class="chiplabel">Mode</div>${chipsHTML([{ v: 'practice', l: 'Practice' }, { v: 'test', l: 'Test' }], v => d.mode === v, 'dmode')}
+    <div class="muted" style="margin:-2px 0 4px">${d.mode === 'test' ? 'Test: no Trouble Spot warnings — like a real table. Scoring is the same.' : lib.settings.trouble ? 'Practice: hands you keep missing in a spot are flagged ⚠ Trouble Spot before you act.' : 'Practice: Trouble Spot warnings are turned off in More.'}</div>
     <div class="chiplabel">Session length</div>${chipsHTML([10, 20, 50, 0].map(n => ({ v: n, l: n ? n + ' hands' : 'Endless' })), v => +v === +d.length, 'dlen')}
   </div>
   <div class="readback" id="readback"><div class="muted">You will drill</div><div class="big">${esc(readback(d))}</div>
-    <div class="muted">Sets: ${d.sets.map(id => esc(setName(id))).join(', ') || 'none'} · ${GRADE[d.grade]} · ${DEAL[d.deal]}${d.deal === 'real' && d.edge ? ' + edge practice' : ''} · ${+d.length ? d.length + ' hands' : 'Endless'}</div>
+    <div class="muted">Sets: ${d.sets.map(id => esc(setName(id))).join(', ') || 'none'} · ${GRADE[d.grade]} · ${DEAL[d.deal]}${d.deal === 'real' && d.edge ? ' + edge practice' : ''} · ${d.mode === 'test' ? 'Test' : 'Practice'} · ${+d.length ? d.length + ' hands' : 'Endless'}</div>
     <div style="margin-top:4px"><b>${live.length}</b> slot${live.length === 1 ? '' : 's'} in the pool${dead ? ` <span class="muted">(${dead} all-fold slot${dead > 1 ? 's' : ''} skipped — nothing to deal)</span>` : ''}</div>
     ${live.length ? `<details style="margin-top:4px;text-align:left"><summary class="muted">Show slots</summary><div class="muted">${live.sort((a, b) => P.sortKeys(a.key, b.key)).map(x => esc(P.prettyKey(x.key)) + (d.sets.length > 1 ? ` <i>(${esc(setName(x.setId))})</i>` : '')).join('<br>')}</div></details>` : `<div class="muted">No set slots match. Empty slots can't be drilled — build them in Ranges.</div>`}
     ${why ? `<div class="warn" data-why-blocked style="margin-top:6px">${esc(why)}</div>` : ''}
@@ -675,6 +684,18 @@ function renderDrill() {
   const et = $('#edgeT'); if (et) et.onchange = () => { d.edge = et.checked; save(); renderDrill(); };
 }
 
+/* Trouble records for the given sets ('all' or [ids]): flagged first (most misses), then cleared (greyed). */
+function troubleList(sets) {
+  const want = sets === 'all' ? null : new Set(sets);
+  return [...troubleAll().values()].filter(x => x.everFlagged && setById(x.set) && (!want || want.has(x.set)))
+    .sort((a, b) => (b.flagged - a.flagged) || (b.misses - a.misses) || (b.last - a.last));
+}
+function startTroubleDrill(sets) {
+  const d = clone(lib.settings.drill); d.troubleOnly = true; d.troubleSets = sets; d.deal = 'trouble';
+  if (!troubleList(sets).some(x => x.flagged)) { toast('No trouble spots to drill'); return; }
+  drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [] };
+  nextSpot(); showTab('drill'); // deal first, then show
+}
 function startDrill() {
   const d = clone(lib.settings.drill);
   const pool = poolFor(d).filter(x => x.playable); if (!pool.length) return;
@@ -705,15 +726,26 @@ function nextSpot() {
   const { pool } = drill;
   if (+drill.d.length && drill.n >= +drill.d.length) { drill.phase = 'done'; return renderDrill(); }
   let it, hand, dealt = null;
-  if (drill.d.deal === 'real') {
+  if (drill.d.troubleOnly) {
+    const items = troubleList(drill.d.troubleSets).filter(x => x.flagged);
+    if (!items.length) { drill.phase = 'done'; drill.allCleared = true; return renderDrill(); }
+    const choices = items.length > 1 && drill.cur ? items.filter(x => !(x.set === drill.cur.setId && x.slot === drill.cur.key && x.hand === drill.cur.hand)) : items;
+    const pick = choices[Math.floor(Math.random() * choices.length)];
+    it = { setId: pick.set, key: pick.slot }; hand = HAND[pick.hand];
+  } else if (drill.d.deal === 'real') {
     if (!drill.queue.length) fillQueue(+drill.d.length || 100);
     const q = drill.queue.shift(); it = q.it; hand = q.hand; dealt = q.a;
   } else {
     it = pool[Math.floor(Math.random() * pool.length)];
     hand = P.dealHand(setById(it.setId).slots[it.key], Math.random, drill.d.deal);
   }
+  dealSpot(it, hand, dealt);
+}
+/* Put a dealt hand on screen: snapshot its Trouble Spot state BEFORE the player acts. */
+function dealSpot(it, hand, dealt = null) {
   const slot = setById(it.setId).slots[it.key];
-  drill.cur = { ...it, dealt, hand: hand.name, cards: cardsFor(hand), roll: 1 + Math.floor(Math.random() * 100), script: P.buildScript(it.key, slot), answered: false };
+  const tr = troubleOf(it.setId, it.key, hand.name);
+  drill.cur = { ...it, dealt, trouble: tr && tr.flagged ? { misses: tr.misses, attempts: tr.attempts } : null, hand: hand.name, cards: cardsFor(hand), roll: 1 + Math.floor(Math.random() * 100), script: P.buildScript(it.key, slot), answered: false };
   renderDrill(); window.scrollTo(0, 0);
 }
 
@@ -774,10 +806,13 @@ function renderPlay() {
   if (sc.facingAllIn && !hasAggro) { acts = [1, 0]; lab[1] = 'Call (all-in)'; }
   if (p.scen === 'vs_5bet' && sc.facingAllIn) lab[1] = 'Call (all-in)';
   const total = +drill.d.length;
-  let h = `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
-    <button class="btn small" data-end>End</button></div>
+  const warn = c.trouble && warningsOn(drill.d);
+  const top = warn ? `<div class="progress trouble" data-trouble role="alert"><span>⚠ <b>Trouble Spot</b> — you've missed this one ${c.trouble.misses} of ${c.trouble.attempts} in this spot. Take a second look.</span>
+    <button class="btn small" data-end>End</button></div>` : `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
+    <button class="btn small" data-end>End</button></div>`;
+  let h = top + `
   <div class="card spot" data-spot="${esc(c.key)}">
-    <div class="meta"><span class="tag stack">${p.stack}bb</span><span class="tag">${SCEN_NAME[p.scen]}</span>${drill.d.sets.length > 1 ? `<span class="tag">${esc(setName(c.setId))}</span>` : ''}</div>
+    <div class="meta"${warn ? ' hidden' : ''}><span class="tag stack">${p.stack}bb</span><span class="tag">${SCEN_NAME[p.scen]}</span>${drill.d.sets.length > 1 ? `<span class="tag">${esc(setName(c.setId))}</span>` : ''}</div>
     ${tableHTML(p, sc)}
     <div class="history" data-history>${historyText(sc)}</div>
     <div class="muted">Effective stacks ${p.stack}bb · BB ante 1bb</div>
@@ -811,6 +846,7 @@ function renderPlay() {
     h += `<div class="resbar ${c.correct ? 'ok' : 'bad'}" data-resbar="${c.correct ? 'correct' : 'wrong'}" role="status">
       <div class="grow"><b>${c.correct ? '✓ Correct' : '✗ Wrong'}<span class="you"> — you chose ${lab[c.chosen]}</span></b>
         <div class="hbrow"><span class="hn">${c.hand}</span>${freqBarHTML(u, p.scen, c.chosen)}</div>
+        ${c.graduated && warningsOn(drill.d) ? '<div class="grad" data-graduated>⚑ Trouble Spot cleared — 3 in a row.</div>' : ''}
         ${mode !== 'off' ? `<small>${right}</small>` : ''}</div>
       <button data-next>${+drill.d.length && drill.n >= +drill.d.length ? 'Finish' : 'Next →'}</button></div>`;
   }
@@ -833,6 +869,7 @@ function answer(a) {
   const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: ACTS[a], correct: c.correct, mode: drill.d.grade };
   if (drill.d.grade !== 'off') e.roll = c.roll;
   lib.history.push(e); if (lib.history.length > 25000) lib.history.splice(0, lib.history.length - 25000);
+  if (c.trouble) { const after = troubleOf(c.setId, c.key, c.hand); c.graduated = !!(after && !after.flagged && after.cleared); }
   save(); renderPlay();
 }
 /* Real-frequency sessions: show the hand mix that was dealt (by the action pool each hand was dealt from). */
@@ -843,7 +880,8 @@ function mixLine(r) {
 }
 function renderDone() {
   const r = drill.results; const wrong = r.filter(x => !x.correct);
-  $('#v-drill').innerHTML = `<div class="card" style="text-align:center"><h2>Session complete</h2>
+  const allClear = drill.allCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All trouble spots in this selection are cleared.</b></div>` : '';
+  $('#v-drill').innerHTML = allClear + `<div class="card" style="text-align:center"><h2>Session complete</h2>
     <div style="font-size:34px;font-weight:800">${drill.correct}/${drill.n}</div><div class="muted">${drill.n ? Math.round((drill.correct / drill.n) * 100) : 0}% · ${GRADE[drill.d.grade]}</div>${mixLine(r)}</div>
     ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div></div>` : ''}
     <div class="row"><button class="btn primary grow" data-again>Same drill again</button><button class="btn grow" data-setup>Change setup</button></div>`;
@@ -856,7 +894,7 @@ $('#v-drill').addEventListener('click', e => {
   if (d.next !== undefined) return nextSpot();
   if (d.end !== undefined) { drill.phase = drill.n ? 'done' : 'setup'; return renderDrill(); }
   if (d.start !== undefined) return startDrill();
-  if (d.again !== undefined) return startDrill();
+  if (d.again !== undefined) return drill.d && drill.d.troubleOnly ? startTroubleDrill(drill.d.troubleSets) : startDrill();
   if (d.setup !== undefined) { drill = { phase: 'setup' }; return renderDrill(); }
   if (b.classList.contains('na')) {
     const what = d.dstack ? d.dstack + 'bb' : d.dscen ? SCEN_NAME[d.dscen] : d.dhero ? d.dhero : d.dvil ? 'vs ' + d.dvil : '';
@@ -874,6 +912,7 @@ $('#v-drill').addEventListener('click', e => {
   else if (d.dvil) ds.vil = d.dvil;
   else if (d.dlen !== undefined) ds.length = +d.dlen;
   else if (d.ddeal) ds.deal = d.ddeal;
+  else if (d.dmode) ds.mode = d.dmode;
   else return;
   save(); renderDrill();
 });
@@ -1017,6 +1056,22 @@ function mergeDialog() {
 // STATS
 // =====================================================================
 let statsSet = 'all';
+function troubleCardHTML() {
+  const sets = statsSet === 'all' ? 'all' : [statsSet];
+  const list = troubleList(sets), active = list.filter(x => x.flagged), cleared = list.filter(x => !x.flagged);
+  // softer cross-spot note: hands missed in 3+ different spots (Leaks page only)
+  const spots = {};
+  for (const x of troubleAll().values()) if (x.misses && setById(x.set) && (sets === 'all' || sets.includes(x.set))) (spots[x.hand] ||= new Set()).add(x.set + '#' + x.slot);
+  const across = Object.entries(spots).filter(([, v]) => v.size >= 3).sort((a, b) => b[1].size - a[1].size);
+  const row = (x, grey) => `<div class="item${grey ? ' cleared' : ''}" data-trouble-row="${esc(x.hand)}"><b style="min-width:38px">${esc(x.hand)}</b><span class="grow">${esc(setName(x.set))} · ${esc(P.prettyKey(x.slot))}</span><span class="muted">${grey ? 'cleared' : `missed ${x.misses} of ${x.attempts}`}</span></div>`;
+  return `<div class="card" data-trouble-card><h2>Trouble Spots</h2>
+    <p class="muted">Hands you keep missing in a particular spot. In Practice they're flagged before you act; 3 right in a row clears one.</p>
+    ${active.length ? `<div class="list">${active.map(x => row(x, false)).join('')}</div>` : '<p class="muted">No trouble spots right now.</p>'}
+    ${cleared.length ? `<h3>Cleared</h3><div class="list">${cleared.map(x => row(x, true)).join('')}</div>` : ''}
+    ${across.length ? `<h3>Across spots</h3><div class="muted">${across.map(([h, v]) => `<b>${esc(h)}</b> missed in ${v.size} different spots`).join(' · ')}</div>` : ''}
+    <button class="btn primary block" style="margin-top:10px" data-trouble-drill${active.length ? '' : ' disabled'}>Drill trouble spots only${active.length ? ` (${active.length})` : ''}</button>
+  </div>`;
+}
 function renderStats() {
   const hist = lib.history.filter(e => statsSet === 'all' || e.set === statsSet);
   const group = fn => { const m = {}; for (const e of hist) { const k = fn(e); (m[k] ||= { n: 0, c: 0 }); m[k].n++; if (e.correct) m[k].c++; } return m; };
@@ -1034,6 +1089,7 @@ function renderStats() {
   const tot = hist.length, ok = hist.filter(e => e.correct).length;
   $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">All sets</option>${sortedSets().map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
       <div><b style="font-size:22px">${tot ? Math.round((ok / tot) * 100) : 0}%</b> <span class="muted">correct over ${tot} hands</span></div></div>
+    ${troubleCardHTML()}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
     <div class="card"><h2>By scenario</h2>${table(byScen, SCEN.map(s => s.id), k => SCEN_NAME[k])}</div>
@@ -1041,6 +1097,7 @@ function renderStats() {
     <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
     <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
   $('#sset').onchange = e => { statsSet = e.target.value; renderStats(); };
+  const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsSet === 'all' ? 'all' : [statsSet]);
 }
 $('#v-stats').addEventListener('click', e => {
   const b = e.target.closest('[data-leak]'); if (!b) return;
@@ -1131,6 +1188,9 @@ function renderMore() {
       <div>This phone is running <b data-build-now>build ${APP_BUILD}</b>. <span id="verStatus" class="muted">Checking the server…</span></div>
       <p class="muted">Updates install automatically when you open the app. If something looks out of date, Force refresh re-downloads the app. Your ranges and history are not affected.</p>
       <div class="row"><button class="btn" data-x="force">Force refresh</button></div></div>
+    <div class="card"><h2>Drill</h2><div class="row between"><span>Trouble Spot warnings</span>
+      <div class="seg" data-trouble-toggle>${[[true, 'On'], [false, 'Off']].map(([v, l]) => `<button data-trouble-set="${v}" class="${lib.settings.trouble === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <p class="muted">Flags hands you keep missing in a spot before you act (Practice mode only). The Stats page lists them either way.</p></div>
     <div class="card"><h2>Appearance</h2><div class="seg" style="display:inline-flex">${['auto', 'dark', 'light'].map(t => `<button data-theme="${t}" class="${lib.settings.theme === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
     <div class="card"><h2>Danger zone</h2><button class="btn danger" data-x="wipe">Erase everything on this device</button></div>
     <p class="muted" style="text-align:center">Preflop Drill · <b data-build>build ${APP_BUILD}</b> · works offline · no account</p>`;
@@ -1205,6 +1265,7 @@ function mergeLibrary(r) {
 $('#v-more').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.theme) { lib.settings.theme = b.dataset.theme; applyTheme(); save(); return renderMore(); }
+  if (b.dataset.troubleSet) { lib.settings.trouble = b.dataset.troubleSet === 'true'; save(); return renderMore(); }
   switch (b.dataset.x) {
     case 'export': return exportLibrary();
     case 'force': return forceRefresh();
@@ -1220,4 +1281,4 @@ load(); applyTheme(); render();
 if (migrationNote) toast(migrationNote);
 setupUpdates();
 window.__tableHTML = (p, sc) => tableHTML(p, sc);
-window.__app = { get lib() { return lib; }, save, render, cardHTML, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };
+window.__app = { get lib() { return lib; }, save, render, cardHTML, dealSpot: (setId, key, hand) => { if (drill.phase !== 'play') return; dealSpot({ setId, key }, HAND[hand]); }, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };

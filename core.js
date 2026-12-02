@@ -224,6 +224,35 @@
     });
   }
 
+  // ---- Trouble Spots: derived from drill history, nothing extra stored ----
+  /* A trouble record is per spot-hand: set id + slot key + hand.
+     Miss = an action the CURRENT range never plays for that hand (the RNG-Off definition), whatever mode it was drilled in.
+     Flag (evaluated on a miss): >= 3 misses AND accuracy <= 50% over >= 4 attempts, OR the last 2 attempts both missed.
+     Clear: 3 correct in a row while flagged. After a clear only a new miss can re-flag it.
+     getMix(setId, slotKey, hand) -> [f,c,r,j] or null (slot gone). Returns Map key -> state. */
+  function troubleKey(set, slot, hand) { return set + '#' + slot + '#' + hand; }
+  function troubleMap(history, getMix) {
+    const out = new Map();
+    for (const e of history) {
+      const u = getMix(e.set, e.slot, e.hand); const a = ACTS.indexOf(e.action);
+      if (!u || a < 0) continue;
+      const k = troubleKey(e.set, e.slot, e.hand);
+      let st = out.get(k);
+      if (!st) out.set(k, st = { set: e.set, slot: e.slot, hand: e.hand, attempts: 0, misses: 0, streak: 0, missStreak: 0, flagged: false, everFlagged: false, cleared: false, clearedAt: null, last: 0 });
+      const miss = u[a] === 0;
+      st.attempts++; st.last = e.t;
+      if (miss) {
+        st.misses++; st.streak = 0; st.missStreak++;
+        const bad = st.misses >= 3 && st.attempts >= 4 && st.misses / st.attempts >= 0.5;
+        if (!st.flagged && (bad || st.missStreak >= 2)) { st.flagged = true; st.everFlagged = true; st.cleared = false; }
+      } else {
+        st.streak++; st.missStreak = 0;
+        if (st.flagged && st.streak >= 3) { st.flagged = false; st.cleared = true; st.clearedAt = e.t; }
+      }
+    }
+    return out;
+  }
+
   // ---- library JSON (spec format, version 1) ----
   function serialize(lib) {
     return {
@@ -419,7 +448,7 @@
     RANKS, ACTS, UNITS, STACKS, POS, SCEN, SCEN_NAME, FILL_ORDER, HANDS, HAND, FOLD, mix, isFold, played, w, fmtW,
     villainsFor, callersFor, heroesFor, slotKey, parseKey, validKey, prettyKey, sortKeys, totals,
     parseWeight, expandSpec, parseImportText, applyActionLists, actionListText, slotToText, anomalies,
-    serialize, deserialize, setStack, sortSets, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
+    serialize, deserialize, setStack, sortSets, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PFD; else root.PFD = PFD;
 })(typeof window !== 'undefined' ? window : globalThis);

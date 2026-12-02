@@ -1,5 +1,5 @@
 // Offline-first app shell. Bump VERSION (and APP_BUILD in app.js to the same number) when files change.
-const VERSION = 'pfd-v14';
+const VERSION = 'pfd-v15';
 const SHELL = ['./', 'index.html', 'styles.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 // Install: fetch every file fresh from the server (never from the browser's HTTP cache), then take over at once.
