@@ -209,6 +209,21 @@
     return out;
   }
 
+  // ---- set metadata ----
+  /* A set's stack: its stored stackBb, else the stack all its slots share, else the smallest stack in it, else null. */
+  function setStack(set) {
+    if (set.stackBb != null && STACKS.includes(+set.stackBb)) return +set.stackBb;
+    const st = [...new Set(Object.keys(set.slots || {}).map(k => parseKey(k).stack))].sort((a, b) => a - b);
+    return st.length ? st[0] : null;
+  }
+  /* Set lists sort by stack (numerically), then by name — never by name alone. Sets with no stack go last. */
+  function sortSets(sets) {
+    return sets.slice().sort((a, b) => {
+      const x = setStack(a), y = setStack(b);
+      return (x == null ? Infinity : x) - (y == null ? Infinity : y) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+    });
+  }
+
   // ---- library JSON (spec format, version 1) ----
   function serialize(lib) {
     return {
@@ -216,7 +231,7 @@
       app: 'preflop-drill',
       exportedAt: new Date().toISOString(),
       sets: lib.sets.map(s => ({
-        id: s.id, name: s.name, created: s.created,
+        id: s.id, name: s.name, created: s.created, stack_bb: setStack(s),
         slots: Object.keys(s.slots).sort(sortKeys).map(k => {
           const p = parseKey(k); const sl = s.slots[k];
           const o = { stack_bb: p.stack, scenario: p.scen, hero: p.hero, villain: p.vil === '-' ? null : p.vil };
@@ -268,7 +283,8 @@
         const verified = Array.isArray(o.verified) ? o.verified.filter(h => HAND[h]) : [];
         slots[k] = { u: res.u, facing, verified, updated: Date.now() };
       });
-      return { id: s.id ? String(s.id) : newId(), name, created: s.created || Date.now(), slots };
+      const stackBb = STACKS.includes(+s.stack_bb) ? +s.stack_bb : null; // set metadata; derived from slots when absent
+      return { id: s.id ? String(s.id) : newId(), name, created: s.created || Date.now(), stackBb, slots };
     });
     const history = Array.isArray(data.history) ? data.history.filter(e => e && e.set && e.slot && e.hand) : [];
     return { sets, history, settings: data.settings && typeof data.settings === 'object' ? data.settings : {}, errors };
@@ -403,7 +419,7 @@
     RANKS, ACTS, UNITS, STACKS, POS, SCEN, SCEN_NAME, FILL_ORDER, HANDS, HAND, FOLD, mix, isFold, played, w, fmtW,
     villainsFor, callersFor, heroesFor, slotKey, parseKey, validKey, prettyKey, sortKeys, totals,
     parseWeight, expandSpec, parseImportText, applyActionLists, actionListText, slotToText, anomalies,
-    serialize, deserialize, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
+    serialize, deserialize, setStack, sortSets, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PFD; else root.PFD = PFD;
 })(typeof window !== 'undefined' ? window : globalThis);

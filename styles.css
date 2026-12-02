@@ -199,3 +199,7 @@ body.has-resbar main{padding-bottom:84px}
 .seat .act{font-size:14px}
 .seat.fold{opacity:.7}
 .seat .dl{font-size:12px;vertical-align:2px}
+
+/* drill setup: options not in the selected sets — greyed, but tappable to explain why */
+.chip.na{opacity:.3}
+.covers{font-size:13px;line-height:1.45;background:var(--panel2);border-radius:8px;padding:6px 8px;margin:2px 0 4px}

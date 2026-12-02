@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 12; // keep in step with sw.js VERSION (pfd-v12)
+const APP_BUILD = 13; // keep in step with sw.js VERSION (pfd-v13)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -54,11 +54,38 @@ function load() {
     if (raw) {
       const r = P.deserialize(JSON.parse(raw), uid);
       if (r.errors && r.errors.length) console.warn('Stored data issues:', r.errors);
-      if (r.sets && r.sets.length) { lib = { sets: r.sets, history: r.history, settings: r.settings }; normalizeSettings(lib); return; }
+      if (r.sets && r.sets.length) {
+        lib = { sets: r.sets, history: r.history, settings: r.settings }; normalizeSettings(lib);
+        if (migrate(lib)) save();
+        return;
+      }
     }
   } catch (e) { console.error(e); }
-  lib = freshLib();
+  lib = freshLib(); lib.settings.migrations = ['rename-2026-12'];
 }
+/* One-time migration (build 13): rename the user's LPP sets to the app's seat names.
+   Matches current names (case/spacing-insensitive), runs once (flag in settings), never touches ids, slots or history. */
+const RENAME_2026_12 = {
+  'LPP Call vs 10bb Jam': '10bb Call vs JAM', 'LPP Short 15bb': '15bb RFI Short', 'LPP Short vs EP 20bb': '20bb vs EP2 Short',
+  'LPP RFI all seats 25 BB': '25bb RFI All Seats', 'LPP BB vs EP 40bb': '40bb BB', 'LPP BTN 40bb': '40bb BTN', 'LPP CO 40bb': '40bb CO',
+  'LPP EP 40bb': '40bb EP2', 'LPP HJ 40bb': '40bb HJ', 'LPP MP 40bb': '40bb EP3', 'LPP MP2 vs EP 40bb': '40bb LJ', 'LPP SB 40bb': '40bb SB',
+  'LPP Squeeze 40bb': '40bb SQZ', 'LPP BB vs EP 100bb': '100bb BB', 'LPP BB vs CO 100bb': '100bb BB vs CO', 'LPP BTN 100bb': '100bb BTN',
+  'LPP CO 100bb': '100bb CO', 'LPP EP 100bb': '100bb EP2', 'LPP HJ 100bb': '100bb HJ', 'LPP MP 100bb': '100bb EP3', 'LPP MP2 100bb': '100bb LJ',
+  'LPP SB 100bb': '100bb SB', 'LPP Squeeze 100bb': '100bb SQZ',
+};
+let migrationNote = '';
+function migrate(l) {
+  const done = (l.settings.migrations ||= []);
+  if (done.includes('rename-2026-12')) return false;
+  const norm = x => String(x).trim().replace(/\s+/g, ' ').toLowerCase();
+  const map = Object.fromEntries(Object.entries(RENAME_2026_12).map(([a, b]) => [norm(a), b]));
+  let n = 0;
+  for (const set of l.sets) { const to = map[norm(set.name)]; if (to) { set.name = to; n++; } }
+  done.push('rename-2026-12');
+  if (n) migrationNote = `Renamed ${n} set${n === 1 ? '' : 's'} — ranges and drill history unchanged`;
+  return true;
+}
+const sortedSets = () => P.sortSets(lib.sets); // by stack (10, 15, 20, 25, 40, 100), then name
 const activeSet = () => lib.sets.find(s => s.id === lib.settings.activeSetId) || lib.sets[0];
 const setById = id => lib.sets.find(s => s.id === id);
 const setName = id => (setById(id) || { name: '(deleted set)' }).name;
@@ -150,11 +177,11 @@ function freqBarHTML(u, scen, chosen) {
 function chipsHTML(items, isOn, attr, o = {}) {
   return `<div class="chips">${items.map(it => {
     const v = typeof it === 'object' ? it.v : it; const l = typeof it === 'object' ? it.l : it;
-    const dis = o.disabled && o.disabled(v); const has = o.has && o.has(v);
-    return `<button class="chip${o.multi ? ' multi' : ''}${isOn(v) ? ' on' : ''}${has ? ' has' : ''}" data-${attr}="${esc(v)}"${dis ? ' disabled' : ''}>${esc(l)}</button>`;
+    const dis = o.disabled && o.disabled(v); const has = o.has && o.has(v); const na = o.na && o.na(v);
+    return `<button class="chip${o.multi ? ' multi' : ''}${isOn(v) ? ' on' : ''}${has ? ' has' : ''}${na ? ' na' : ''}" data-${attr}="${esc(v)}"${dis ? ' disabled' : ''}${na ? ' aria-disabled="true"' : ''}>${esc(l)}</button>`;
   }).join('')}</div>`;
 }
-const setSelectHTML = (id, selected) => `<select id="${id}">${lib.sets.map(s => `<option value="${s.id}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`;
+const setSelectHTML = (id, selected) => `<select id="${id}">${sortedSets().map(s => `<option value="${s.id}"${s.id === selected ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`;
 
 // ---------- tabs ----------
 let tab = 'drill';
@@ -532,27 +559,72 @@ function readback(d) {
   const vil = d.scen === 'open' ? '' : d.vil === 'any' ? ' vs any villain' : ` vs ${d.vil}`;
   return `${hero}${vil} · ${d.scen === 'any' ? 'Any scenario' : SCEN_NAME[d.scen]} · ${d.stack === 'any' ? 'Any stack' : d.stack + 'bb'}`;
 }
-function heroOk(d, h) { return d.scen === 'any' ? POS.some(() => SCEN.some(s => P.villainsFor(s.id, h).length)) : P.villainsFor(d.scen, h).length > 0; }
-function vilOk(d, v) {
-  const scens = d.scen === 'any' ? SCEN.map(s => s.id) : [d.scen]; const heroes = d.hero === 'any' ? POS : [d.hero];
-  return scens.some(sc => heroes.some(h => P.villainsFor(sc, h).includes(v)));
+/* What the selected sets actually contain (drillable slots only). Filters are derived from this, so a pick that
+   doesn't exist in the sets can't be made. */
+function coverage(d) {
+  const out = [];
+  for (const sid of d.sets) {
+    const set = setById(sid); if (!set) continue;
+    for (const [k, slot] of Object.entries(set.slots)) if (HANDS.some(h => played(mix(slot, h.name)))) out.push(P.parseKey(k));
+  }
+  return out;
 }
+const covWhere = (cov, d, skip) => cov.filter(p => (skip === 'stack' || d.stack === 'any' || p.stack === +d.stack) &&
+  (skip === 'scen' || d.scen === 'any' || p.scen === d.scen) && (skip === 'hero' || d.hero === 'any' || p.hero === d.hero) &&
+  (skip === 'vil' || d.vil === 'any' || p.vil === d.vil));
+const uniq = a => [...new Set(a)];
+/* Options still available for each filter, given the other filters. */
+function available(d, cov) {
+  return {
+    stack: uniq(covWhere(cov, d, 'stack').map(p => p.stack)), scen: uniq(covWhere(cov, d, 'scen').map(p => p.scen)),
+    hero: uniq(covWhere(cov, d, 'hero').map(p => p.hero)), vil: uniq(covWhere(cov, d, 'vil').map(p => p.vil).filter(v => v !== '-')),
+  };
+}
+/* Keep the setup valid: a pick the selection doesn't contain falls back to Any. On a change of sets (autoPick),
+   a filter with exactly one option in the selection is picked automatically (stack, then hero). */
+function fitSetup(d, autoPick) {
+  const cov = coverage(d); if (!cov.length) return;
+  for (let pass = 0; pass < 2; pass++) for (const f of ['stack', 'scen', 'hero', 'vil']) {
+    const av = available(d, cov)[f];
+    if (d[f] !== 'any' && !av.map(String).includes(String(d[f]))) d[f] = 'any';
+  }
+  if (autoPick) {
+    const st = uniq(cov.map(p => p.stack)); if (st.length === 1) d.stack = st[0];
+    const he = uniq(covWhere(cov, d, 'hero').map(p => p.hero)); if (he.length === 1) d.hero = he[0];
+  }
+}
+/* "Covers:" — the hero seats and matchups in the selected sets. */
+function coversText(cov) {
+  if (!cov.length) return 'nothing yet — the selected sets have no ranges to drill';
+  const by = {};
+  for (const p of cov) { const h = (by[p.hero] ||= {}); const sc = (h[p.scen] ||= { vil: new Set(), stack: new Set() }); if (p.vil !== '-') sc.vil.add(p.vil); sc.stack.add(p.stack); }
+  return POS.filter(h => by[h]).map(h => `<b>${h}</b> ${SCEN.filter(x => by[h][x.id]).map(x => {
+    const v = [...by[h][x.id].vil].sort((a, b) => POS.indexOf(a) - POS.indexOf(b));
+    return `${x.name}${v.length ? ' vs ' + v.join('/') : ''}`;
+  }).join(' · ')} <span class="muted">(${uniq(Object.values(by[h]).flatMap(x => [...x.stack])).sort((a, b) => a - b).map(x => x + 'bb').join(', ')})</span>`).join('<br>');
+}
+let setupMsg = '';
 
 function renderDrill() {
   if (drill.phase === 'play') return renderPlay();
   if (drill.phase === 'done') return renderDone();
   const d = lib.settings.drill; normalizeSettings(lib);
-  if (d.hero !== 'any' && !heroOk(d, d.hero)) d.hero = 'any';
-  if (d.vil !== 'any' && (d.scen === 'open' || !vilOk(d, d.vil))) d.vil = 'any';
+  fitSetup(d, false);
+  const cov = coverage(d), av = available(d, cov);
   const pool = poolFor(d); const live = pool.filter(x => x.playable); const dead = pool.length - live.length;
   const pos = ['any', ...POS];
+  const na = (f, v) => v !== 'any' && !av[f].map(String).includes(String(v)); // not in the selected sets (greyed, tap explains)
+  let why = '';
+  if (!live.length) why = !d.sets.length ? 'Pick at least one set.' : !cov.length ? (pool.length ? 'Every range in the selected sets is 100% fold — nothing to deal.' : 'The selected sets have no ranges yet — build them in Ranges.') : `No slots match ${readback(d)} in the selected sets.`;
   $('#v-drill').innerHTML = `<div class="card">
     <h2>Drill setup</h2>
-    <div class="chiplabel">Sets — multi-select</div>${chipsHTML(lib.sets.map(s => ({ v: s.id, l: s.name })), v => d.sets.includes(v), 'dset', { multi: true })}
-    <div class="chiplabel">Stack</div>${chipsHTML(['any', ...STACKS].map(s => ({ v: s, l: s === 'any' ? 'Any' : s + 'bb' })), v => String(d.stack) === String(v), 'dstack')}
-    <div class="chiplabel">Scenario</div>${chipsHTML([{ v: 'any', l: 'Any' }, ...SCEN.map(s => ({ v: s.id, l: s.name }))], v => d.scen === v, 'dscen')}
-    <div class="chiplabel">Hero position</div>${chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.hero === v, 'dhero', { disabled: v => v !== 'any' && !heroOk(d, v) })}
-    <div class="chiplabel">Villain position</div>${d.scen === 'open' ? '<div class="muted">— (open: no villain)</div>' : chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.vil === v, 'dvil', { disabled: v => v !== 'any' && !vilOk(d, v) })}
+    <div class="chiplabel">Sets — multi-select</div>${chipsHTML(sortedSets().map(s => ({ v: s.id, l: s.name })), v => d.sets.includes(v), 'dset', { multi: true })}
+    <div class="covers" data-covers>Covers: ${coversText(cov)}</div>
+    <div class="chiplabel">Stack</div>${chipsHTML(['any', ...STACKS].map(s => ({ v: s, l: s === 'any' ? 'Any' : s + 'bb' })), v => String(d.stack) === String(v), 'dstack', { na: v => na('stack', v) })}
+    <div class="chiplabel">Scenario</div>${chipsHTML([{ v: 'any', l: 'Any' }, ...SCEN.map(s => ({ v: s.id, l: s.name }))], v => d.scen === v, 'dscen', { na: v => na('scen', v) })}
+    <div class="chiplabel">Hero position</div>${chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.hero === v, 'dhero', { na: v => na('hero', v) })}
+    <div class="chiplabel">Villain position</div>${d.scen === 'open' ? '<div class="muted">— (open: no villain)</div>' : chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.vil === v, 'dvil', { na: v => na('vil', v) })}
+    ${setupMsg ? `<div class="warn" data-setup-msg style="margin-top:6px">${esc(setupMsg)}</div>` : ''}
     <div class="row" style="margin-top:6px">
       <label class="field grow"><span>Grading</span><select id="grade">
         <option value="off"${d.grade === 'off' ? ' selected' : ''}>RNG Off — any played action is correct</option>
@@ -568,6 +640,7 @@ function renderDrill() {
     <div class="muted">Sets: ${d.sets.map(id => esc(setName(id))).join(', ') || 'none'} · ${GRADE[d.grade]} · ${DEAL[d.deal]}${d.deal === 'real' && d.edge ? ' + edge practice' : ''} · ${+d.length ? d.length + ' hands' : 'Endless'}</div>
     <div style="margin-top:4px"><b>${live.length}</b> slot${live.length === 1 ? '' : 's'} in the pool${dead ? ` <span class="muted">(${dead} all-fold slot${dead > 1 ? 's' : ''} skipped — nothing to deal)</span>` : ''}</div>
     ${live.length ? `<details style="margin-top:4px;text-align:left"><summary class="muted">Show slots</summary><div class="muted">${live.sort((a, b) => P.sortKeys(a.key, b.key)).map(x => esc(P.prettyKey(x.key)) + (d.sets.length > 1 ? ` <i>(${esc(setName(x.setId))})</i>` : '')).join('<br>')}</div></details>` : `<div class="muted">No set slots match. Empty slots can't be drilled — build them in Ranges.</div>`}
+    ${why ? `<div class="warn" data-why-blocked style="margin-top:6px">${esc(why)}</div>` : ''}
     <button class="btn primary block" style="margin-top:8px" data-start${live.length ? '' : ' disabled'}>Start drill</button>
   </div>`;
   $('#grade').onchange = e => { d.grade = e.target.value; save(); renderDrill(); };
@@ -756,7 +829,16 @@ $('#v-drill').addEventListener('click', e => {
   if (d.start !== undefined) return startDrill();
   if (d.again !== undefined) return startDrill();
   if (d.setup !== undefined) { drill = { phase: 'setup' }; return renderDrill(); }
-  if (d.dset) { const i = ds.sets.indexOf(d.dset); i < 0 ? ds.sets.push(d.dset) : ds.sets.length > 1 ? ds.sets.splice(i, 1) : toast('Pick at least one set'); }
+  if (b.classList.contains('na')) {
+    const what = d.dstack ? d.dstack + 'bb' : d.dscen ? SCEN_NAME[d.dscen] : d.dhero ? d.dhero : d.dvil ? 'vs ' + d.dvil : '';
+    setupMsg = `No ${what} slots in the selected sets.`; return renderDrill();
+  }
+  setupMsg = '';
+  if (d.dset) {
+    const i = ds.sets.indexOf(d.dset);
+    if (i < 0) ds.sets.push(d.dset); else if (ds.sets.length > 1) ds.sets.splice(i, 1); else { toast('Pick at least one set'); return; }
+    Object.assign(ds, { stack: 'any', scen: 'any', hero: 'any', vil: 'any' }); fitSetup(ds, true); // the sets bring their own setup
+  }
   else if (d.dstack) ds.stack = d.dstack === 'any' ? 'any' : +d.dstack;
   else if (d.dscen) ds.scen = d.dscen;
   else if (d.dhero) ds.hero = d.dhero;
@@ -778,13 +860,28 @@ document.addEventListener('keydown', e => {
 // SETS
 // =====================================================================
 function uniqueName(base) { let n = base, i = 2; while (lib.sets.some(s => s.name === n)) n = `${base} (${i++})`; return n; }
+function newSetDialog() {
+  openModal(`<h2>New set</h2><p class="muted">Every slot in the new set starts EMPTY. Its stack is stored with the set: drill setup and the Ranges editor open at it.</p>
+    <label class="field"><span>Name</span><input type="text" id="nsName" value="${esc(uniqueName('New set'))}" style="font-size:16px"></label>
+    <label class="field"><span>Stack</span><select id="nsStack">${STACKS.map(x => `<option value="${x}"${x === 100 ? ' selected' : ''}>${x}bb</option>`).join('')}</select></label>
+    <div id="nsErr" class="err"></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="nsOk">Create set</button><button class="btn" data-close>Cancel</button></div>`, root => {
+    $('#nsOk', root).onclick = () => {
+      const name = $('#nsName', root).value.trim(); if (!name) { $('#nsErr', root).textContent = 'Please enter a name.'; return; }
+      const stackBb = +$('#nsStack', root).value;
+      const ns = { id: uid(), name, created: Date.now(), stackBb, slots: {} };
+      lib.sets.push(ns); lib.settings.activeSetId = ns.id; ed.stack = stackBb;
+      save(); closeModal(); render(); toast(`Created "${ns.name}" (${stackBb}bb) — all slots empty`);
+    };
+  });
+}
 function renderSets() {
   const act = lib.settings.activeSetId;
   $('#v-sets').innerHTML = `<div class="card"><div class="row between"><h2>Range sets</h2><button class="btn small primary" data-s="new">+ New empty set</button></div>
-    <div class="list">${lib.sets.map(s => {
-      const n = Object.keys(s.slots).length;
+    <div class="list">${sortedSets().map(s => {
+      const n = Object.keys(s.slots).length; const st = P.setStack(s);
       return `<div class="item" data-setrow="${esc(s.name)}"><div class="grow"><div class="name">${esc(s.name)} ${s.id === act ? '<span class="badge-active">EDITING</span>' : ''}</div>
-        <div class="muted">${n} slot${n === 1 ? '' : 's'} set · all others EMPTY</div>
+        <div class="muted">${st ? st + 'bb · ' : ''}${n} slot${n === 1 ? '' : 's'} set · all others EMPTY</div>
         <div class="row" style="margin-top:5px">
           ${s.id === act ? '' : `<button class="btn small primary" data-s="use" data-id="${s.id}">Edit this set</button>`}
           <button class="btn small" data-s="slots" data-id="${s.id}">Slots</button>
@@ -802,13 +899,8 @@ $('#v-sets').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const s = b.dataset.id && setById(b.dataset.id);
   switch (b.dataset.s) {
-    case 'new': {
-      const name = await ask({ title: 'New set', message: 'Every slot in the new set starts EMPTY.', input: uniqueName('New set'), ok: 'Create set' });
-      if (!name) return;
-      const ns = { id: uid(), name: name.trim(), created: Date.now(), slots: {} };
-      lib.sets.push(ns); lib.settings.activeSetId = ns.id; toast(`Created "${ns.name}" — all slots empty`); break;
-    }
-    case 'use': lib.settings.activeSetId = s.id; break;
+    case 'new': return newSetDialog();
+    case 'use': lib.settings.activeSetId = s.id; if (P.setStack(s)) ed.stack = P.setStack(s); break;
     case 'slots': return slotsDialog(s);
     case 'rename': {
       const name = await ask({ title: 'Rename set', message: 'Ranges and drill history stay with this set.', input: s.name, ok: 'Rename' });
@@ -911,7 +1003,7 @@ function renderStats() {
   }
   const leaks = Object.values(spots).filter(s => s.miss).sort((a, b) => b.miss - a.miss || a.n - b.n).slice(0, 15);
   const tot = hist.length, ok = hist.filter(e => e.correct).length;
-  $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">All sets</option>${lib.sets.map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+  $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">All sets</option>${sortedSets().map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
       <div><b style="font-size:22px">${tot ? Math.round((ok / tot) * 100) : 0}%</b> <span class="muted">correct over ${tot} hands</span></div></div>
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
@@ -1044,15 +1136,16 @@ function onImportFile(e) {
         <div class="err" style="max-height:50vh;overflow:auto">${r.errors.map(esc).join('<br>')}</div><button class="btn" data-close style="margin-top:8px">OK</button>`);
     }
     const n = r.sets.reduce((s, x) => s + Object.keys(x.slots).length, 0);
+    const upd = r.sets.filter(x => setById(x.id)), add = r.sets.filter(x => !setById(x.id));
     openModal(`<h2>Import library</h2><p>${r.sets.length} set(s), ${n} slots, ${r.history.length} logged hands. All valid.</p>
-      <div class="list">${r.sets.map(s => `<div class="item">${esc(s.name)} <span class="muted">${Object.keys(s.slots).length} slots</span></div>`).join('')}</div>
-      <div class="row" style="margin-top:10px"><button class="btn primary" id="add">Add as new sets</button><button class="btn danger" id="rep">Replace everything</button><button class="btn" data-close>Cancel</button></div>`, root => {
-      $('#add', root).onclick = () => {
-        const idMap = {};
-        for (const s of r.sets) { if (setById(s.id)) { idMap[s.id] = uid(); s.id = idMap[s.id]; } s.name = uniqueName(s.name); lib.sets.push(s); }
-        for (const h of r.history) { if (idMap[h.set]) h.set = idMap[h.set]; if (setById(h.set)) lib.history.push(h); }
-        lib.history.sort((x, y) => x.t - y.t);
-        save(); closeModal(); render(); toast(`Added ${r.sets.length} set(s)`);
+      <p class="muted"><b>Import</b> updates the ${upd.length} set(s) you already have (matched by their ID — names, stack and the slots in the file) and adds ${add.length} new one(s). Nothing is deleted: slots and history not in the file are kept, and history stays attached.</p>
+      <div class="list">${P.sortSets(r.sets).map(x => `<div class="item"><span class="grow">${esc(x.name)}</span><span class="muted">${Object.keys(x.slots).length} slots · ${setById(x.id) ? 'update' + (setById(x.id).name !== x.name ? ` (was “${esc(setById(x.id).name)}”)` : '') : 'new'}</span></div>`).join('')}</div>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="merge">Import</button><button class="btn" data-close>Cancel</button></div>
+      <p class="muted" style="margin-top:14px">Or start over from this file — deletes your current library:</p>
+      <button class="btn danger" id="rep">Replace everything</button>`, root => {
+      $('#merge', root).onclick = () => {
+        const res = mergeLibrary(r);
+        save(); closeModal(); render(); toast(`Updated ${res.updated}, added ${res.added} set(s) — nothing deleted`);
       };
       $('#rep', root).onclick = async () => {
         if (!(await ask({ title: 'Replace everything?', message: 'Your current sets, ranges and history will be replaced by this file.', ok: 'Replace', danger: true }))) return;
@@ -1061,6 +1154,24 @@ function onImportFile(e) {
       };
     });
   });
+}
+/* Merge an imported library by set ID: existing sets are updated in place (name, stack, the slots in the file);
+   new IDs are added; nothing is deleted; history entries not already present are added. */
+function mergeLibrary(r) {
+  let updated = 0, added = 0;
+  for (const s of r.sets) {
+    const ex = setById(s.id);
+    if (ex) {
+      ex.name = s.name; if (s.stackBb != null) ex.stackBb = s.stackBb;
+      for (const [k, slot] of Object.entries(s.slots)) ex.slots[k] = slot;
+      updated++;
+    } else { lib.sets.push(s); added++; }
+  }
+  const sig = h => [h.t, h.set, h.slot, h.hand, h.action].join('|');
+  const have = new Set(lib.history.map(sig));
+  for (const h of r.history) if (!have.has(sig(h)) && setById(h.set)) lib.history.push(h);
+  lib.history.sort((x, y) => x.t - y.t);
+  return { updated, added };
 }
 $('#v-more').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1077,5 +1188,6 @@ $('#v-more').addEventListener('click', async e => {
 
 // ---------- boot ----------
 load(); applyTheme(); render();
+if (migrationNote) toast(migrationNote);
 setupUpdates();
 window.__app = { get lib() { return lib; }, save, render, cardHTML, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };
