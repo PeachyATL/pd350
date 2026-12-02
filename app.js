@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 13; // keep in step with sw.js VERSION (pfd-v13)
+const APP_BUILD = 14; // keep in step with sw.js VERSION (pfd-v14)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -56,12 +56,13 @@ function load() {
       if (r.errors && r.errors.length) console.warn('Stored data issues:', r.errors);
       if (r.sets && r.sets.length) {
         lib = { sets: r.sets, history: r.history, settings: r.settings }; normalizeSettings(lib);
-        if (migrate(lib)) save();
+        const a = migrate(lib), b = migrateEP1(lib); // rename first, then EP1 (uses the new names)
+        if (a || b) save();
         return;
       }
     }
   } catch (e) { console.error(e); }
-  lib = freshLib(); lib.settings.migrations = ['rename-2026-12'];
+  lib = freshLib(); lib.settings.migrations = ['rename-2026-12', 'ep1-2026-12'];
 }
 /* One-time migration (build 13): rename the user's LPP sets to the app's seat names.
    Matches current names (case/spacing-insensitive), runs once (flag in settings), never touches ids, slots or history. */
@@ -83,6 +84,33 @@ function migrate(l) {
   for (const set of l.sets) { const to = map[norm(set.name)]; if (to) { set.name = to; n++; } }
   done.push('rename-2026-12');
   if (n) migrationNote = `Renamed ${n} set${n === 1 ? '' : 's'} — ranges and drill history unchanged`;
+  return true;
+}
+/* One-time migration (build 14): 9-handed. Every range with EP2 as hero gets an EP1 copy as a starting point.
+   EP2-only sets -> copies go to a "<stack>bb EP1" set; multi-seat sets -> the EP1 copy is added beside EP2.
+   Never overwrites; skips spots that can't exist for EP1 (e.g. vs Raise: nobody acts before EP1). */
+function migrateEP1(l) {
+  const done = (l.settings.migrations ||= []);
+  if (done.includes('ep1-2026-12')) return false;
+  let copied = 0, skipped = 0, made = 0;
+  for (const set of l.sets.slice()) {
+    const keys = Object.keys(set.slots).filter(k => P.parseKey(k).hero === 'EP2'); if (!keys.length) continue;
+    const heroes = new Set(Object.keys(set.slots).map(k => P.parseKey(k).hero));
+    let target = set;
+    if (heroes.size === 1) {
+      const name = `${P.setStack(set)}bb EP1`;
+      target = l.sets.find(x => x.name === name);
+      if (!target) { target = { id: uid(), name, created: Date.now(), stackBb: P.setStack(set), slots: {} }; l.sets.push(target); made++; }
+    }
+    for (const k of keys) {
+      const p = P.parseKey(k), nk = P.slotKey(p.stack, p.scen, 'EP1', p.vil, p.caller);
+      if (!P.validKey(nk)) { skipped++; continue; }
+      if (target.slots[nk]) continue;
+      target.slots[nk] = { ...clone(set.slots[k]), updated: Date.now() }; copied++;
+    }
+  }
+  done.push('ep1-2026-12');
+  if (copied) migrationNote = (migrationNote ? migrationNote + '. ' : '') + `Added EP1: ${copied} EP2 range${copied === 1 ? '' : 's'} copied as a starting point${made ? ` (${made} new EP1 set${made === 1 ? '' : 's'})` : ''}`;
   return true;
 }
 const sortedSets = () => P.sortSets(lib.sets); // by stack (10, 15, 20, 25, 40, 100), then name
@@ -715,14 +743,15 @@ function tableHTML(p, sc) {
   const hIdx = POS.indexOf(p.hero);
   const last = {}; for (const s of sc.steps) last[s.pos] = s;
   const seats = POS.map((pos, i) => {
-    const k = (i - hIdx + 8) % 8; const ang = Math.PI / 2 + (k * 2 * Math.PI) / 8;
-    const x = 50 + 34 * Math.cos(ang), y = 50 + 40 * Math.sin(ang); // tighter ring so larger seat text fits at phone width
+    const N = POS.length; const k = (i - hIdx + N) % N; const ang = Math.PI / 2 + (k * 2 * Math.PI) / N; // hero always at 6 o'clock
+    // 9-handed geometry: tested against every valid spot (236) for zero seat overlaps at 360px wide
+    const x = 50 + 38 * Math.cos(ang), y = 50 + 43 * Math.sin(ang) + (k === 0 ? 3 : 0);
     const s = last[pos]; let cls = '', line = '';
     if (pos === p.hero) { cls = 'hero'; line = `${+(sc.stack - sc.contrib[pos]).toFixed(1)}bb`; }
     else if (s && s.act === 'fold') { cls = 'fold'; line = 'fold'; }
     else if (s) { cls = s.act === 'jam' ? 'jam' : s.act.startsWith('call') ? 'cal' : 'agg'; line = `${ACT_WORD[s.act]} ${s.amt}bb`; }
     else if (sc.contrib[pos]) line = `${sc.contrib[pos]}bb`;
-    return `<div class="seat ${cls}" style="left:${x}%;top:${y}%">${pos}${pos === 'BTN' ? ' <span class="dl">Ⓓ</span>' : ''}<span class="act">${line}</span></div>`;
+    return `<div class="seat ${cls}" style="left:${x}%;top:${y}%"><span class="pn">${pos}${pos === 'BTN' ? ' <span class="dl">Ⓓ</span>' : ''}</span><span class="act">${line}</span></div>`;
   }).join('');
   return `<div class="table"><div class="felt"><span>Pot</span><b data-pot>${sc.pot}bb</b>${sc.toCall > 0 ? `<span>to call ${sc.toCall}bb</span>` : ''}</div>${seats}</div>`;
 }
@@ -1190,4 +1219,5 @@ $('#v-more').addEventListener('click', async e => {
 load(); applyTheme(); render();
 if (migrationNote) toast(migrationNote);
 setupUpdates();
+window.__tableHTML = (p, sc) => tableHTML(p, sc);
 window.__app = { get lib() { return lib; }, save, render, cardHTML, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };

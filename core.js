@@ -8,7 +8,7 @@
   const ACTS = ['fold', 'call', 'raise', 'jam'];
   const UNITS = 20;
   const STACKS = [5, 10, 15, 20, 25, 40, 100];
-  const POS = ['EP2', 'EP3', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+  const POS = ['EP1', 'EP2', 'EP3', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB']; // 9-handed (EP1 added in build 14)
   const SCEN = [
     { id: 'open', name: 'Open' }, { id: 'vs_raise', name: 'vs Raise' }, { id: 'vs_3bet', name: 'vs 3-Bet' },
     { id: 'vs_4bet', name: 'vs 4-Bet' }, { id: 'vs_5bet', name: 'vs 5-Bet' }, { id: 'squeeze', name: 'Squeeze' },

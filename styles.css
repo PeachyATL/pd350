@@ -203,3 +203,23 @@ body.has-resbar main{padding-bottom:84px}
 /* drill setup: options not in the selected sets — greyed, but tappable to explain why */
 .chip.na{opacity:.3}
 .covers{font-size:13px;line-height:1.45;background:var(--panel2);border-radius:8px;padding:6px 8px;margin:2px 0 4px}
+
+/* 9-handed table: narrower seats (long labels wrap: "3-Bet" over "7.5bb"), taller table */
+.table{aspect-ratio:.95}
+.seat{max-width:70px;min-width:52px}
+.seat .pn{white-space:nowrap}
+.table{max-width:340px} /* caps the 9-seat table height (~360px) so the answer buttons stay on screen on 412x800 phones */
+/* toasts sit at the top, away from the answer buttons and the thumb, and never block a tap */
+.toast{top:calc(56px + var(--safe-t));bottom:auto;pointer-events:none}
+/* short screens only (< 760px tall): slightly smaller cards and spacing so the answer buttons stay on screen.
+   Larger phones are unchanged. */
+@media (max-height: 760px) {
+  .pc:not(.mini){width:52px;height:72px}
+  .pc:not(.mini) .big{font-size:40px}
+  .pc:not(.mini) .big.ten{font-size:40px}
+  .pc:not(.mini) .rk{font-size:14px}
+  .pc:not(.mini) .cs{top:21px;width:12px;height:12px}
+  .cards{margin:4px 0 0}
+  .spot .meta{margin-bottom:0}
+  .actions{margin-top:6px}
+}
