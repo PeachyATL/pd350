@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 17; // keep in step with sw.js VERSION (pfd-v17)
+const APP_BUILD = 18; // keep in step with sw.js VERSION (pfd-v18)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -293,7 +293,10 @@ function renderEditor() {
       ${chipsHTML(POS, v => v === ed.vil, 'vil', { disabled: v => !P.villainsFor(ed.scen, ed.hero).includes(v), has: v => anyFor(p => p.stack === ed.stack && p.scen === ed.scen && p.hero === ed.hero && p.vil === v) })}`}
     ${ed.scen === 'squeeze' ? `<div class="chiplabel">Caller</div>${chipsHTML(POS, v => v === ed.caller, 'caller', { disabled: v => !P.callersFor('squeeze', ed.vil, ed.hero).includes(v), has: v => !!set.slots[P.slotKey(ed.stack, ed.scen, ed.hero, ed.vil, v)] })}` : ''}
   </div><div class="card">
-    <div class="statusbar"><b>${esc(P.prettyKey(key))}</b>${slot ? '<span class="pill set">SET</span>' : '<span class="pill empty">NOT SET</span>'}</div>`;
+    <div class="statusbar"><b>${esc(P.prettyKey(key))}</b>${slot ? '<span class="pill set">SET</span>' : '<span class="pill empty">NOT SET</span>'}</div>
+    ${slot ? `<div class="row" style="justify-content:flex-end;margin:6px 0 2px">
+      <button class="btn small primary" data-do="drillrange"${HANDS.some(h => played(mix(slot, h.name))) ? '' : ' disabled'}>Drill this range</button>
+      <button class="btn small" data-do="drillmisses"${Object.keys(missesIn(set.id, key)).length ? '' : ' disabled'}>Drill my misses</button></div>` : ''}`;
   if (slot) {
     h += totalsHTML(slot, ed.scen);
     h += `<div class="row between" style="margin:6px 0">
@@ -447,6 +450,8 @@ $('#v-edit').addEventListener('click', e => {
         return ask({ title: 'Delete this range?', message: `${P.prettyKey(key)} will become EMPTY (Not set). Undo can bring it back.`, ok: 'Delete', danger: true })
           .then(ok => { if (!ok) return; pushUndo(set.id, key); delete set.slots[key]; save(); renderEditor(); });
       case 'undo': return undo();
+      case 'drillrange': return startSpotDrill(set.id, key, 'spot');
+      case 'drillmisses': return startSpotDrill(set.id, key, 'misses');
       case 'import': return importDialog();
       case 'copyto': return copyToDialog();
       case 'copyfrom': return copyFromDialog();
@@ -692,6 +697,26 @@ function troubleList(sets) {
   return [...troubleAll().values()].filter(x => x.everFlagged && setById(x.set) && (!want || want.has(x.set)))
     .sort((a, b) => (b.flagged - a.flagged) || (b.misses - a.misses) || (b.last - a.last));
 }
+/* Missed hands in one spot (set + slot), as on the Leaks page: hand -> times missed. */
+function missesIn(setId, key) {
+  const m = {};
+  for (const e of lib.history) if (e.set === setId && e.slot === key && !e.correct) m[e.hand] = (m[e.hand] || 0) + 1;
+  return m;
+}
+const SPOT_LEN = 20;
+/* kind 'spot': the whole range of one spot (current deal / edge / grading / mode settings), 20 hands.
+   kind 'misses': only hands missed in that spot, weighted by how often each was missed, 20 hands. */
+function startSpotDrill(setId, key, kind) {
+  const set = setById(setId), slot = set && set.slots[key];
+  if (!slot) { toast('That range no longer exists'); return; }
+  const d = clone(lib.settings.drill); d.length = SPOT_LEN; d.spot = { setId, key, kind }; d.sets = [setId];
+  if (kind === 'misses') {
+    if (!Object.keys(missesIn(setId, key)).length) { toast('No misses in this spot yet'); return; }
+    d.deal = 'misses';
+  } else if (!HANDS.some(h => played(mix(slot, h.name)))) { toast('This range folds everything — nothing to deal'); return; }
+  drill = { phase: 'play', d, pool: [{ setId, key, playable: true }], n: 0, correct: 0, results: [], cur: null, queue: [] };
+  nextSpot(); showTab('drill');
+}
 function startTroubleDrill(sets) {
   const d = clone(lib.settings.drill); d.troubleOnly = true; d.troubleSets = sets; d.deal = 'trouble';
   if (!troubleList(sets).some(x => x.flagged)) { toast('No trouble spots to drill'); return; }
@@ -728,7 +753,12 @@ function nextSpot() {
   const { pool } = drill;
   if (+drill.d.length && drill.n >= +drill.d.length) { drill.phase = 'done'; return renderDrill(); }
   let it, hand, dealt = null;
-  if (drill.d.troubleOnly) {
+  if (drill.d.spot && drill.d.spot.kind === 'misses') {
+    const m = missesIn(drill.d.spot.setId, drill.d.spot.key), items = Object.entries(m);
+    let r = Math.random() * items.reduce((a, [, n]) => a + n, 0), pick = items[0][0];
+    for (const [h, n] of items) { if ((r -= n) < 0) { pick = h; break; } }
+    it = { setId: drill.d.spot.setId, key: drill.d.spot.key }; hand = HAND[pick];
+  } else if (drill.d.troubleOnly) {
     const items = troubleList(drill.d.troubleSets).filter(x => x.flagged);
     if (!items.length) { drill.phase = 'done'; drill.allCleared = true; return renderDrill(); }
     const choices = items.length > 1 && drill.cur ? items.filter(x => !(x.set === drill.cur.setId && x.slot === drill.cur.key && x.hand === drill.cur.hand)) : items;
@@ -883,10 +913,10 @@ function mixLine(r) {
 function renderDone() {
   const r = drill.results; const wrong = r.filter(x => !x.correct);
   const allClear = drill.allCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All trouble spots in this selection are cleared.</b></div>` : '';
-  $('#v-drill').innerHTML = allClear + `<div class="card" style="text-align:center"><h2>Session complete</h2>
+  $('#v-drill').innerHTML = `<div class="done-screen">` + allClear + `<div class="card" style="text-align:center"><h2>Session complete</h2>
     <div style="font-size:34px;font-weight:800">${drill.correct}/${drill.n}</div><div class="muted">${drill.n ? Math.round((drill.correct / drill.n) * 100) : 0}% · ${GRADE[drill.d.grade]}</div>${mixLine(r)}</div>
     ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div></div>` : ''}
-    <div class="row"><button class="btn primary grow" data-again>Same drill again</button><button class="btn grow" data-setup>Change setup</button></div>`;
+    <div class="row"><button class="btn primary grow" data-again>Same drill again</button><button class="btn grow" data-setup>Change setup</button></div></div>`;
 }
 
 $('#v-drill').addEventListener('click', e => {
@@ -896,7 +926,7 @@ $('#v-drill').addEventListener('click', e => {
   if (d.next !== undefined) return nextSpot();
   if (d.end !== undefined) { drill.phase = drill.n ? 'done' : 'setup'; return renderDrill(); }
   if (d.start !== undefined) return startDrill();
-  if (d.again !== undefined) return drill.d && drill.d.troubleOnly ? startTroubleDrill(drill.d.troubleSets) : startDrill();
+  if (d.again !== undefined) return drill.d && drill.d.spot ? startSpotDrill(drill.d.spot.setId, drill.d.spot.key, drill.d.spot.kind) : drill.d && drill.d.troubleOnly ? startTroubleDrill(drill.d.troubleSets) : startDrill();
   if (d.setup !== undefined) { drill = { phase: 'setup' }; return renderDrill(); }
   if (b.classList.contains('na')) {
     const what = d.dstack ? d.dstack + 'bb' : d.dscen ? SCEN_NAME[d.dscen] : d.dhero ? d.dhero : d.dvil ? 'vs ' + d.dvil : '';
@@ -1093,7 +1123,9 @@ function renderStats() {
       <div><b style="font-size:22px">${tot ? Math.round((ok / tot) * 100) : 0}%</b> <span class="muted">correct over ${tot} hands</span></div></div>
     ${troubleCardHTML()}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
-        <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
+        <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>
+        <button class="btn small primary" data-leak-drill="${esc(s.set)}#${esc(s.slot)}">Drill spot</button>
+        <button class="btn small" data-leak-misses="${esc(s.set)}#${esc(s.slot)}">Drill my misses</button></div></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
     <div class="card"><h2>By scenario</h2>${table(byScen, SCEN.map(s => s.id), k => SCEN_NAME[k])}</div>
     <div class="card"><h2>By stack</h2>${table(byStack, STACKS.map(String), k => k + 'bb')}</div>
     <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
@@ -1102,6 +1134,12 @@ function renderStats() {
   const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsSet === 'all' ? 'all' : [statsSet]);
 }
 $('#v-stats').addEventListener('click', e => {
+  const dr = e.target.closest('[data-leak-drill],[data-leak-misses]');
+  if (dr) {
+    const [sid, key] = (dr.dataset.leakDrill || dr.dataset.leakMisses).split('#');
+    if (!setById(sid)) { toast('That set was deleted'); return; }
+    return startSpotDrill(sid, key, dr.dataset.leakDrill ? 'spot' : 'misses');
+  }
   const b = e.target.closest('[data-leak]'); if (!b) return;
   const [sid, key] = b.dataset.leak.split('#');
   if (!setById(sid)) { toast('That set was deleted'); return; }

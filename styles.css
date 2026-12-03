@@ -247,3 +247,16 @@ body.has-resbar main{padding-bottom:84px}
 .cell.hl{outline:none;animation:none;box-shadow:none;overflow:visible;z-index:5}
 .cell .hlring{position:absolute;inset:-6px;border:6px solid #fff;border-radius:2px;box-shadow:0 0 0 1.5px #1f2937, inset 0 0 0 1.5px #1f2937;z-index:6;pointer-events:none}
 .grid.has-hl{overflow:visible}
+
+/* Build 18: session-complete screen — larger text (cards unchanged) */
+.done-screen .card h2{font-size:22px}
+.done-screen [data-all-cleared] b{font-size:20px}
+.done-screen .card .muted{font-size:18px}
+.done-screen h3{font-size:15px}
+.done-screen .list .item b{font-size:19px}
+.done-screen .list .item .grow.muted{font-size:16px;color:var(--text)}
+.done-screen .list .item > span:last-child{font-size:18px;font-weight:700}
+.done-screen [data-again],.done-screen [data-setup]{font-size:17px;padding:12px}
+/* Leaks rows: count + two drill buttons on the right */
+.leak-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
+.leak-side .btn{min-width:110px}
