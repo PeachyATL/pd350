@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 15; // keep in step with sw.js VERSION (pfd-v15)
+const APP_BUILD = 16; // keep in step with sw.js VERSION (pfd-v16)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -777,7 +777,7 @@ function tableHTML(p, sc) {
   const seats = POS.map((pos, i) => {
     const N = POS.length; const k = (i - hIdx + N) % N; const ang = Math.PI / 2 + (k * 2 * Math.PI) / N; // hero always at 6 o'clock
     // 9-handed geometry: tested against every valid spot (236) for zero seat overlaps at 360px wide
-    const x = 50 + 38 * Math.cos(ang), y = 50 + 43 * Math.sin(ang) + (k === 0 ? 3 : 0);
+    const x = 50 + 41 * Math.cos(ang), y = 50 + 40 * Math.sin(ang) + (k === 0 ? 4 : 0); // wide oval sized for the user's phone (412px)
     const s = last[pos]; let cls = '', line = '';
     if (pos === p.hero) { cls = 'hero'; line = `${+(sc.stack - sc.contrib[pos]).toFixed(1)}bb`; }
     else if (s && s.act === 'fold') { cls = 'fold'; line = 'fold'; }

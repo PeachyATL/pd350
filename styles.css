@@ -230,3 +230,14 @@ body.has-resbar main{padding-bottom:84px}
 .progress.trouble .btn{flex:none;background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.35)}
 .resbar .grad{font-size:13px;font-weight:800;margin-top:3px}
 .list .item.cleared{opacity:.45}
+/* Build 16 — option B, sized for the user's phone (412px wide): wide oval table across the full width,
+   larger seat text (positions 21px, amounts 16px), larger pot text, playing cards ~15% larger. */
+.table{max-width:none;aspect-ratio:1.15}
+.felt{inset:25% 21%;font-size:15px}
+.felt b{font-size:22px}
+.seat{font-size:21px;max-width:90px;min-width:58px;padding:3px 7px}
+.seat .act{font-size:16px}
+.pc:not(.mini){width:69px;height:97px}
+.pc:not(.mini) .big,.pc:not(.mini) .big.ten{font-size:53px}
+.pc:not(.mini) .rk{font-size:18px}
+.pc:not(.mini) .cs{top:28px;width:16px;height:16px}
