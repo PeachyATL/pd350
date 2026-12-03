@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 18; // keep in step with sw.js VERSION (pfd-v18)
+const APP_BUILD = 19; // keep in step with sw.js VERSION (pfd-v19)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -697,10 +697,17 @@ function troubleList(sets) {
   return [...troubleAll().values()].filter(x => x.everFlagged && setById(x.set) && (!want || want.has(x.set)))
     .sort((a, b) => (b.flagged - a.flagged) || (b.misses - a.misses) || (b.last - a.last));
 }
-/* Missed hands in one spot (set + slot), as on the Leaks page: hand -> times missed. */
+/* Open misses in one spot (set + slot): hand -> times missed. Like Trouble Spot clearing, a hand drops out once it
+   has been answered right 3 times in a row since its last miss; a new miss brings it back with its full count. */
 function missesIn(setId, key) {
+  const st = {};
+  for (const e of lib.history) {
+    if (e.set !== setId || e.slot !== key) continue;
+    const x = (st[e.hand] ||= { miss: 0, streak: 0 });
+    if (e.correct) x.streak++; else { x.miss++; x.streak = 0; }
+  }
   const m = {};
-  for (const e of lib.history) if (e.set === setId && e.slot === key && !e.correct) m[e.hand] = (m[e.hand] || 0) + 1;
+  for (const [h, x] of Object.entries(st)) if (x.miss && x.streak < 3) m[h] = x.miss;
   return m;
 }
 const SPOT_LEN = 20;
@@ -711,7 +718,7 @@ function startSpotDrill(setId, key, kind) {
   if (!slot) { toast('That range no longer exists'); return; }
   const d = clone(lib.settings.drill); d.length = SPOT_LEN; d.spot = { setId, key, kind }; d.sets = [setId];
   if (kind === 'misses') {
-    if (!Object.keys(missesIn(setId, key)).length) { toast('No misses in this spot yet'); return; }
+    if (!Object.keys(missesIn(setId, key)).length) { toast('No open misses in this spot'); return; }
     d.deal = 'misses';
   } else if (!HANDS.some(h => played(mix(slot, h.name)))) { toast('This range folds everything — nothing to deal'); return; }
   drill = { phase: 'play', d, pool: [{ setId, key, playable: true }], n: 0, correct: 0, results: [], cur: null, queue: [] };
@@ -755,6 +762,7 @@ function nextSpot() {
   let it, hand, dealt = null;
   if (drill.d.spot && drill.d.spot.kind === 'misses') {
     const m = missesIn(drill.d.spot.setId, drill.d.spot.key), items = Object.entries(m);
+    if (!items.length) { drill.phase = 'done'; drill.allMissesCleared = true; return renderDrill(); }
     let r = Math.random() * items.reduce((a, [, n]) => a + n, 0), pick = items[0][0];
     for (const [h, n] of items) { if ((r -= n) < 0) { pick = h; break; } }
     it = { setId: drill.d.spot.setId, key: drill.d.spot.key }; hand = HAND[pick];
@@ -912,7 +920,8 @@ function mixLine(r) {
 }
 function renderDone() {
   const r = drill.results; const wrong = r.filter(x => !x.correct);
-  const allClear = drill.allCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All trouble spots in this selection are cleared.</b></div>` : '';
+  const allClear = drill.allCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All trouble spots in this selection are cleared.</b></div>`
+    : drill.allMissesCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All misses in this spot are cleared.</b></div>` : '';
   $('#v-drill').innerHTML = `<div class="done-screen">` + allClear + `<div class="card" style="text-align:center"><h2>Session complete</h2>
     <div style="font-size:34px;font-weight:800">${drill.correct}/${drill.n}</div><div class="muted">${drill.n ? Math.round((drill.correct / drill.n) * 100) : 0}% · ${GRADE[drill.d.grade]}</div>${mixLine(r)}</div>
     ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div></div>` : ''}
@@ -1125,7 +1134,7 @@ function renderStats() {
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>
         <button class="btn small primary" data-leak-drill="${esc(s.set)}#${esc(s.slot)}">Drill spot</button>
-        <button class="btn small" data-leak-misses="${esc(s.set)}#${esc(s.slot)}">Drill my misses</button></div></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
+        <button class="btn small" data-leak-misses="${esc(s.set)}#${esc(s.slot)}"${Object.keys(missesIn(s.set, s.slot)).length ? '' : ' disabled'}>Drill my misses</button></div></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
     <div class="card"><h2>By scenario</h2>${table(byScen, SCEN.map(s => s.id), k => SCEN_NAME[k])}</div>
     <div class="card"><h2>By stack</h2>${table(byStack, STACKS.map(String), k => k + 'bb')}</div>
     <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
