@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 16; // keep in step with sw.js VERSION (pfd-v16)
+const APP_BUILD = 17; // keep in step with sw.js VERSION (pfd-v17)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -183,10 +183,12 @@ function gridHTML(slot, o = {}) {
     if (o.anom && o.anom[h.name]) cls.push('anom');
     if (o.verified && o.verified.includes(h.name) && played(u)) cls.push('vok');
     if (o.notInOpen && o.notInOpen.includes(h.name)) cls.push('nf');
-    return `<div class="${cls.join(' ')}" data-h="${h.name}">${fills}<span class="lbl">${h.name}</span></div>`;
+    // the dealt hand gets a frame drawn ABOVE its fill and around the outside, so its own colours stay visible
+    const ring = h.name === o.highlight ? '<i class="hlring" aria-hidden="true"></i>' : '';
+    return `<div class="${cls.join(' ')}" data-h="${h.name}">${fills}<span class="lbl">${h.name}</span>${ring}</div>`;
   }).join('');
   const overlay = slot ? '' : `<div class="empty-overlay"><b>Not set</b><small>This slot is EMPTY</small></div>`;
-  return `<div class="grid${slot ? '' : ' empty'}${o.paint ? ' paint' : ''}">${cells}${overlay}</div>`;
+  return `<div class="grid${slot ? '' : ' empty'}${o.paint ? ' paint' : ''}${o.highlight ? ' has-hl' : ''}">${cells}${overlay}</div>`;
 }
 function legendHTML(scen) {
   const lab = LABELS[scen] || ACT_NAME;

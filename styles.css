@@ -241,3 +241,9 @@ body.has-resbar main{padding-bottom:84px}
 .pc:not(.mini) .big,.pc:not(.mini) .big.ten{font-size:53px}
 .pc:not(.mini) .rk{font-size:18px}
 .pc:not(.mini) .cs{top:28px;width:16px;height:16px}
+
+/* Build 17: the dealt hand's square in the answer chart — white 6px frame with a thin dark edge, drawn around the
+   OUTSIDE of the square and above its fill (so the hand's own colours stay fully visible). Static: no animation. */
+.cell.hl{outline:none;animation:none;box-shadow:none;overflow:visible;z-index:5}
+.cell .hlring{position:absolute;inset:-6px;border:6px solid #fff;border-radius:2px;box-shadow:0 0 0 1.5px #1f2937, inset 0 0 0 1.5px #1f2937;z-index:6;pointer-events:none}
+.grid.has-hl{overflow:visible}
