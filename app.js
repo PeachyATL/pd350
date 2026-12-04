@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 21; // keep in step with sw.js VERSION (pfd-v21)
+const APP_BUILD = 22; // keep in step with sw.js VERSION (pfd-v22)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -331,7 +331,11 @@ function renderEditor() {
       </div>`;
     }
   } else {
-    h += `<p class="muted">Nothing is stored here. This slot stays EMPTY and cannot be drilled until you create it.</p>`;
+    // the same range may exist in another set: say where, with a one-tap way to open it there
+    const elsewhere = sortedSets().filter(x => x.id !== set.id && x.slots[key]);
+    if (elsewhere.length) h += `<div class="elsewhere" data-elsewhere><b>Not in “${esc(set.name)}”, but this range is in:</b>
+      ${elsewhere.map(x => `<button class="btn small primary" data-goset="${x.id}">Open in ${esc(x.name)}</button>`).join('')}</div>`;
+    h += `<p class="muted">Nothing is stored here${elsewhere.length ? ` in “${esc(set.name)}”` : ''}. This slot stays EMPTY and cannot be drilled until you create it.</p>`;
   }
   if (nio === null) h += `<div class="warn">⚑ Hero's ${ed.hero} open range at ${ed.stack}bb is not set, so this vs-3bet range can't be checked against it.</div>`;
   else if (nio && nio.length) h += `<div class="warn">⚑ ${nio.length} hand${nio.length > 1 ? 's' : ''} not in your ${ed.hero} open range (kept, flagged ◥): ${nio.join(', ')}</div>`;
@@ -460,6 +464,7 @@ $('#v-edit').addEventListener('click', e => {
   else if (d.view) ed.view = d.view;
   else if (d.mode) ed.mode = d.mode;
   else if (d.pact) ed.paintAct = +d.pact;
+  else if (d.goset) { return gotoSlot(d.goset, key); }
   else if (d.verify) {
     const slot = edSlot(); pushUndo(set.id, key); slot.verified ||= [];
     const i = slot.verified.indexOf(d.verify); i < 0 ? slot.verified.push(d.verify) : slot.verified.splice(i, 1); save();

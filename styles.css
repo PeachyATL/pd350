@@ -277,3 +277,6 @@ body.has-resbar main{padding-bottom:84px}
 .trend{width:100%;min-height:60px}
 .trend svg{display:block}
 .trend-tip{font-size:15px;margin-top:2px}
+
+/* Build 22: empty slot that exists in another set */
+.elsewhere{background:var(--panel2);border:2px solid var(--accent);border-radius:10px;padding:10px;margin:6px 0 8px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;font-size:15px}
