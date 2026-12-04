@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 19; // keep in step with sw.js VERSION (pfd-v19)
+const APP_BUILD = 20; // keep in step with sw.js VERSION (pfd-v20)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -37,7 +37,8 @@ function normalizeSettings(l) {
   const st = (l.settings ||= {});
   if (!l.sets.some(s => s.id === st.activeSetId)) st.activeSetId = l.sets[0].id;
   st.theme ||= 'auto';
-  st.drill = Object.assign({ ...DEFAULT_DRILL }, st.drill || {});
+  st.drill ||= {};
+  for (const [k, v] of Object.entries(DEFAULT_DRILL)) if (!(k in st.drill)) st.drill[k] = Array.isArray(v) ? v.slice() : v; // in place: never swap the object
   st.drill.sets = (st.drill.sets || []).filter(id => l.sets.some(s => s.id === id));
   if (!st.drill.sets.length) st.drill.sets = [st.activeSetId];
   if (!['off', 'low', 'high'].includes(st.drill.grade)) st.drill.grade = 'off';
@@ -650,7 +651,7 @@ const warningsOn = d => lib.settings.trouble && d.mode !== 'test';
 function renderDrill() {
   if (drill.phase === 'play') return renderPlay();
   if (drill.phase === 'done') return renderDone();
-  const d = lib.settings.drill; normalizeSettings(lib);
+  normalizeSettings(lib); const d = lib.settings.drill; // normalise first, then hold the live settings object
   fitSetup(d, false);
   const cov = coverage(d), av = available(d, cov);
   const pool = poolFor(d); const live = pool.filter(x => x.playable); const dead = pool.length - live.length;
