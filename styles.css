@@ -280,3 +280,10 @@ body.has-resbar main{padding-bottom:84px}
 
 /* Build 22: empty slot that exists in another set */
 .elsewhere{background:var(--panel2);border:2px solid var(--accent);border-radius:10px;padding:10px;margin:6px 0 8px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;font-size:15px}
+
+/* Build 23: folded Cleared / Missed-across-spots lists on Stats */
+details.fold{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+details.fold > summary{font-size:15px;font-weight:700;color:var(--dim);padding:8px 0;list-style:none;cursor:pointer}
+details.fold > summary::-webkit-details-marker{display:none}
+details.fold > summary::after{content:" ▸"}
+details.fold[open] > summary::after{content:" ▾"}

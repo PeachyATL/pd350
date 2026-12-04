@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 22; // keep in step with sw.js VERSION (pfd-v22)
+const APP_BUILD = 23; // keep in step with sw.js VERSION (pfd-v23)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1152,6 +1152,7 @@ function mergeDialog() {
 // STATS
 // =====================================================================
 let statsSet = 'all';
+const foldOpen = { cleared: false, across: false }; // Stats: both lists start folded; remembered while the app is open
 function troubleCardHTML() {
   const sets = statsSet === 'all' ? 'all' : [statsSet];
   const list = troubleList(sets), active = list.filter(x => x.flagged), cleared = list.filter(x => !x.flagged);
@@ -1163,8 +1164,10 @@ function troubleCardHTML() {
   return `<div class="card" data-trouble-card><h2>Trouble Spots</h2>
     <p class="muted">Hands you keep missing in a particular spot. In Practice they're flagged before you act; 3 right in a row clears one.</p>
     ${active.length ? `<div class="list">${active.map(x => row(x, false)).join('')}</div>` : '<p class="muted">No trouble spots right now.</p>'}
-    ${cleared.length ? `<h3>Cleared</h3><div class="list">${cleared.map(x => row(x, true)).join('')}</div>` : ''}
-    ${across.length ? `<h3>Across spots</h3><div class="muted">${across.map(([h, v]) => `<b>${esc(h)}</b> missed in ${v.size} different spots`).join(' · ')}</div>` : ''}
+    ${cleared.length ? `<details class="fold" data-fold="cleared"${foldOpen.cleared ? ' open' : ''}><summary>Cleared (${cleared.length})</summary>
+      <div class="list">${cleared.slice().sort((a, b) => (b.clearedAt || 0) - (a.clearedAt || 0)).map(x => row(x, true)).join('')}</div></details>` : ''}
+    ${across.length ? `<details class="fold" data-fold="across"${foldOpen.across ? ' open' : ''}><summary>Missed across spots (${across.length})</summary>
+      <div class="list">${across.map(([h, v]) => `<div class="item"><b style="min-width:38px">${esc(h)}</b><span class="grow muted">missed in ${v.size} different spots</span></div>`).join('')}</div></details>` : ''}
     <button class="btn primary block" style="margin-top:10px" data-trouble-drill${active.length ? '' : ' disabled'}>Drill trouble spots only${active.length ? ` (${active.length})` : ''}</button>
   </div>`;
 }
@@ -1236,6 +1239,7 @@ function renderStats() {
     <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
     <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
   $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
+  document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
   drawTrend(hist);
   const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsSet === 'all' ? 'all' : [statsSet]);
