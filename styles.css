@@ -260,3 +260,20 @@ body.has-resbar main{padding-bottom:84px}
 /* Leaks rows: count + two drill buttons on the right */
 .leak-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
 .leak-side .btn{min-width:110px}
+
+/* Build 21 */
+/* misclick undo link inside the result bar */
+.resbar .undo-link{display:block;background:none;border:0;color:#fff;text-decoration:underline;font-size:14px;font-weight:700;padding:6px 0 0;text-align:left}
+/* compare overlay: top half = this range, bottom half = the other range (pink = played, white = fold) */
+.grid.cmp .cell .cmp-top,.grid.cmp .cell .cmp-bot{position:absolute;left:0;right:0;height:50%;overflow:hidden}
+.grid.cmp .cell .cmp-top{top:0}
+.grid.cmp .cell .cmp-bot{bottom:0;background:#fff;border-top:1px solid #aab3c0}
+.grid.cmp .cell .cmp-bot i{position:absolute;left:0;top:0;bottom:0;background:#ff1f8f}
+.grid.cmp .cell .lbl{color:#111827;text-shadow:none;z-index:3;background:rgba(255,255,255,.92);border-radius:3px;padding:1px 2px;line-height:1.05} /* white backing: the divider line stops at the hand name */
+.cmp-card{background:var(--panel2);margin:6px 0}
+.cmp-key{display:inline-block;width:12px;height:9px;background:#ff1f8f;vertical-align:0;border-radius:2px}
+.cmp-line{margin-top:6px;font-size:14px}
+/* accuracy chart */
+.trend{width:100%;min-height:60px}
+.trend svg{display:block}
+.trend-tip{font-size:15px;margin-top:2px}

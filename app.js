@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 20; // keep in step with sw.js VERSION (pfd-v20)
+const APP_BUILD = 21; // keep in step with sw.js VERSION (pfd-v21)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -46,6 +46,7 @@ function normalizeSettings(l) {
   if (typeof st.drill.edge !== 'boolean') st.drill.edge = true;
   if (!['practice', 'test'].includes(st.drill.mode)) st.drill.mode = 'practice';
   if (typeof st.trouble !== 'boolean') st.trouble = true; // Trouble Spot warnings: default ON
+  if (typeof st.vibrate !== 'boolean') st.vibrate = true; // vibrate on a wrong answer: default ON
 }
 function save() {
   try { localStorage.setItem(STORE, JSON.stringify(P.serialize(lib))); }
@@ -172,11 +173,16 @@ function fillHTML(u, view) {
   }
   return out;
 }
+const CMP_COLOR = '#ff1f8f'; // compare overlay: the other range, in a colour used nowhere else
 function gridHTML(slot, o = {}) {
   const view = o.view === undefined ? 'all' : o.view;
   const cells = HANDS.map(h => {
     if (!slot) return `<div class="cell" data-h="${h.name}"><span class="lbl">${h.name}</span></div>`;
-    const u = mix(slot, h.name); const fills = fillHTML(u, view);
+    const u = mix(slot, h.name); let fills = fillHTML(u, view);
+    if (o.compare) { // top half: this range (normal colours) · bottom half: the other range — pink = played, white = fold
+      const v = mix(o.compare, h.name), w = (view === 'all' ? played(v) : v[view]) * 5;
+      fills = `<div class="cmp-top">${fills}</div><div class="cmp-bot" data-cmp="${w}"><i style="width:${w}%"></i></div>`;
+    }
     const cls = ['cell'];
     if (fills) cls.push('p');
     if (h.name === o.highlight) cls.push('hl');
@@ -189,7 +195,7 @@ function gridHTML(slot, o = {}) {
     return `<div class="${cls.join(' ')}" data-h="${h.name}">${fills}<span class="lbl">${h.name}</span>${ring}</div>`;
   }).join('');
   const overlay = slot ? '' : `<div class="empty-overlay"><b>Not set</b><small>This slot is EMPTY</small></div>`;
-  return `<div class="grid${slot ? '' : ' empty'}${o.paint ? ' paint' : ''}${o.highlight ? ' has-hl' : ''}">${cells}${overlay}</div>`;
+  return `<div class="grid${slot ? '' : ' empty'}${o.paint ? ' paint' : ''}${o.highlight ? ' has-hl' : ''}${o.compare ? ' cmp' : ''}">${cells}${overlay}</div>`;
 }
 function legendHTML(scen) {
   const lab = LABELS[scen] || ACT_NAME;
@@ -235,7 +241,8 @@ function render() {
 // =====================================================================
 // RANGE EDITOR
 // =====================================================================
-const ed = { stack: 100, scen: 'open', hero: 'EP2', vil: '-', caller: '-', view: 'all', mode: 'select', sel: null, paintAct: 2, paintW: UNITS, anom: false, err: '' };
+const ed = { stack: 100, scen: 'open', hero: 'EP2', vil: '-', caller: '-', view: 'all', mode: 'select', sel: null, paintAct: 2, paintW: UNITS, anom: false, err: '', compare: null };
+const cmpSlot = () => { const c = ed.compare, s = c && setById(c.setId); return (s && s.slots[c.key]) || null; };
 const undoStack = [];
 
 function fixEd() {
@@ -298,6 +305,16 @@ function renderEditor() {
     ${slot ? `<div class="row" style="justify-content:flex-end;margin:6px 0 2px">
       <button class="btn small primary" data-do="drillrange"${HANDS.some(h => played(mix(slot, h.name))) ? '' : ' disabled'}>Drill this range</button>
       <button class="btn small" data-do="drillmisses"${Object.keys(missesIn(set.id, key)).length ? '' : ' disabled'}>Drill my misses</button></div>` : ''}`;
+  const cs = slot && cmpSlot();
+  if (slot && cs) {
+    const ta = P.totals(slot), tb = P.totals(cs);
+    let diff = 0, less = 0, more = 0;
+    for (const x of HANDS) { const a = mix(slot, x.name), b = mix(cs, x.name); if (a.join() !== b.join()) { diff++; const d = played(b) - played(a); if (d < 0) less++; else if (d > 0) more++; } }
+    const other = `${setName(ed.compare.setId)} · ${P.prettyKey(ed.compare.key)}`;
+    h += `<div class="card cmp-card" data-compare-card><div class="row between"><b>Compare with: ${esc(other)}</b><span class="row"><button class="btn small" data-do="compare">Change</button><button class="btn small" data-do="compareoff">Close</button></span></div>
+      <div style="font-size:14px;margin-top:4px">This range plays <b>${(100 - ta[0]).toFixed(2)}%</b> · the other plays <b>${(100 - tb[0]).toFixed(2)}%</b> · <b data-cmp-diff>${diff}</b> hand${diff === 1 ? '' : 's'} differ (${less} less, ${more} more in the other)</div>
+      <div class="muted" style="font-size:13px;margin-top:4px">Top half of each square = this range (normal colours) · bottom half = the other: <i class="cmp-key"></i> played, white = fold</div></div>`;
+  }
   if (slot) {
     h += totalsHTML(slot, ed.scen);
     h += `<div class="row between" style="margin:6px 0">
@@ -318,13 +335,14 @@ function renderEditor() {
   }
   if (nio === null) h += `<div class="warn">⚑ Hero's ${ed.hero} open range at ${ed.stack}bb is not set, so this vs-3bet range can't be checked against it.</div>`;
   else if (nio && nio.length) h += `<div class="warn">⚑ ${nio.length} hand${nio.length > 1 ? 's' : ''} not in your ${ed.hero} open range (kept, flagged ◥): ${nio.join(', ')}</div>`;
-  h += `<div id="edGrid" style="margin-top:6px">${gridHTML(slot, { view: ed.view === 'all' ? 'all' : +ed.view, paint: slot && ed.mode === 'paint', selected: ed.mode === 'select' ? ed.sel : null, anom: an, verified: slot && ed.anom ? slot.verified : null, notInOpen: nio || [] })}</div>${legendHTML(ed.scen)}`;
+  h += `<div id="edGrid" style="margin-top:6px">${gridHTML(slot, { view: ed.view === 'all' ? 'all' : +ed.view, paint: slot && ed.mode === 'paint', selected: ed.mode === 'select' ? ed.sel : null, anom: an, verified: slot && ed.anom ? slot.verified : null, notInOpen: nio || [], compare: cs })}</div>${legendHTML(ed.scen)}`;
   if (slot && ed.mode === 'select') h += selectedPanel(slot, nio, lab);
   h += `<div class="row" style="margin-top:10px">${slot ? `
       <button class="btn small" data-do="import">Import text</button>
       <button class="btn small" data-do="text">Export text</button>
       <button class="btn small" data-do="copyto">Copy to…</button>
       <button class="btn small" data-do="copyfrom">Copy from…</button>
+      <button class="btn small" data-do="compare">Compare with…</button>
       <button class="btn small" data-do="undo"${undoStack.length ? '' : ' disabled'}>↶ Undo</button>
       <button class="btn small danger" data-do="delete">Delete</button>`
     : `<button class="btn primary" data-do="create">Create (all fold)</button>
@@ -357,6 +375,7 @@ function selectedPanel(slot, nio, lab) {
     <div class="row between"><b style="font-size:17px">${h}</b><span class="muted">${HAND[h].combos} combos · Fold ${fmtW(u[0])}</span></div>
     ${[2, 1, 3].map(a => weightEditorRow('cell', a, u[a], lab[a])).join('')}
     <div class="muted">Steps of 0.05. Fold = 1 − the others.</div>
+    ${cmpSlot() ? `<div class="cmp-line" data-cmp-line><i class="cmp-key"></i> Other range: <b>${[2, 1, 3, 0].filter(a => mix(cmpSlot(), h)[a]).map(a => `${lab[a]} ${mix(cmpSlot(), h)[a] * 5}%`).join(' · ')}</b></div>` : ''}
     ${ed.err ? `<div class="err">${esc(ed.err)}</div>` : ''}
     ${nio && nio.includes(h) ? `<div class="warn">⚑ Not in your ${ed.hero} open range at ${ed.stack}bb.</div>` : ''}
     ${an || ver ? `<div class="row" style="margin-top:6px">${an ? `<span class="warn grow">⚠ Plays ${fmtW(played(u))}, more than stronger ${an.name} (${fmtW(an.q)})</span>` : '<span class="muted grow">Marked verified genuine</span>'}
@@ -452,6 +471,8 @@ $('#v-edit').addEventListener('click', e => {
           .then(ok => { if (!ok) return; pushUndo(set.id, key); delete set.slots[key]; save(); renderEditor(); });
       case 'undo': return undo();
       case 'drillrange': return startSpotDrill(set.id, key, 'spot');
+      case 'compare': return compareDialog();
+      case 'compareoff': ed.compare = null; break;
       case 'drillmisses': return startSpotDrill(set.id, key, 'misses');
       case 'import': return importDialog();
       case 'copyto': return copyToDialog();
@@ -459,7 +480,7 @@ $('#v-edit').addEventListener('click', e => {
       case 'text': return textDialog(P.prettyKey(key), P.slotToText(edSlot()));
     }
   } else return;
-  if (d.stack || d.scen || d.hero || d.vil || d.caller) { ed.sel = null; ed.err = ''; }
+  if (d.stack || d.scen || d.hero || d.vil || d.caller) { ed.sel = null; ed.err = ''; ed.compare = null; }
   renderEditor();
 });
 
@@ -546,6 +567,21 @@ function copyToDialog() {
       pushUndo(ts.id, tk); ts.slots[tk] = { ...clone(src.slots[sk]), updated: Date.now() };
       save(); closeModal(); render(); toast(`Copied to ${ts.name}: ${P.prettyKey(tk)}`);
     };
+  });
+}
+function compareDialog() {
+  const key = edKey(), here = lib.settings.activeSetId;
+  openModal(`<h2>Compare with another range</h2><div class="muted">Shown over: ${esc(P.prettyKey(key))}</div>
+    <label class="field"><span>Set</span>${setSelectHTML('cset', ed.compare ? ed.compare.setId : here)}</label>
+    <label class="field"><span>Range</span><select id="ckey"></select></label>
+    <div class="row" style="margin-top:10px"><button class="btn primary" id="ok">Compare</button><button class="btn" data-close>Cancel</button></div>`, root => {
+    const fill = () => {
+      const s = setById($('#cset', root).value);
+      const keys = Object.keys(s.slots).filter(k => !(s.id === here && k === key)).sort(P.sortKeys);
+      $('#ckey', root).innerHTML = keys.length ? keys.map(k => `<option value="${esc(k)}"${ed.compare && ed.compare.key === k ? ' selected' : ''}>${esc(P.prettyKey(k))}</option>`).join('') : '<option value="">(no other ranges in this set)</option>';
+    };
+    $('#cset', root).onchange = fill; fill();
+    $('#ok', root).onclick = () => { const k = $('#ckey', root).value; if (!k) return; ed.compare = { setId: $('#cset', root).value, key: k }; closeModal(); renderEditor(); };
   });
 }
 function copyFromDialog() {
@@ -888,7 +924,8 @@ function renderPlay() {
       <div class="grow"><b>${c.correct ? '✓ Correct' : '✗ Wrong'}<span class="you"> — you chose ${lab[c.chosen]}</span></b>
         <div class="hbrow"><span class="hn">${c.hand}</span>${freqBarHTML(u, p.scen, c.chosen)}</div>
         ${c.graduated && warningsOn(drill.d) ? '<div class="grad" data-graduated>⚑ Trouble Spot cleared — 3 in a row.</div>' : ''}
-        ${mode !== 'off' ? `<small>${right}</small>` : ''}</div>
+        ${mode !== 'off' ? `<small>${right}</small>` : ''}
+        <button class="undo-link" data-undo>↶ Misclick — undo this answer</button></div>
       <button data-next>${+drill.d.length && drill.n >= +drill.d.length ? 'Finish' : 'Next →'}</button></div>`;
   }
   $('#v-drill').innerHTML = h;
@@ -900,6 +937,15 @@ function playedActsFor(u, mode, roll, lab) {
   const need = P.rngBands(u, mode).find(b => roll >= b.lo && roll <= b.hi);
   return `Roll ${roll} → ${lab[need.a]} (${need.lo}–${need.hi})`;
 }
+/* Misclick: take the last answer back out of the score and history, and let the same hand be answered again. */
+function undoAnswer() {
+  const c = drill.cur; if (!c || !c.answered) return;
+  const i = lib.history.lastIndexOf(c.histEntry); if (i >= 0) lib.history.splice(i, 1);
+  drill.n--; if (c.correct) drill.correct--;
+  drill.results.pop();
+  c.answered = false; delete c.chosen; delete c.correct; delete c.graduated; delete c.histEntry;
+  save(); renderPlay(); toast('Answer removed — choose again');
+}
 function answer(a) {
   const c = drill.cur; if (!c || c.answered) return;
   const u = mix(setById(c.setId).slots[c.key], c.hand);
@@ -910,6 +956,8 @@ function answer(a) {
   const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: ACTS[a], correct: c.correct, mode: drill.d.grade };
   if (drill.d.grade !== 'off') e.roll = c.roll;
   lib.history.push(e); if (lib.history.length > 25000) lib.history.splice(0, lib.history.length - 25000);
+  c.histEntry = e;
+  if (!c.correct && lib.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* not supported */ } }
   if (c.trouble) { const after = troubleOf(c.setId, c.key, c.hand); c.graduated = !!(after && !after.flagged && after.cleared); }
   save(); renderPlay();
 }
@@ -932,6 +980,7 @@ function renderDone() {
 $('#v-drill').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const d = b.dataset; const ds = lib.settings.drill;
+  if (d.undo !== undefined) return undoAnswer();
   if (d.ans !== undefined) return answer(+d.ans);
   if (d.next !== undefined) return nextSpot();
   if (d.end !== undefined) { drill.phase = drill.n ? 'done' : 'setup'; return renderDrill(); }
@@ -1114,6 +1163,44 @@ function troubleCardHTML() {
     <button class="btn primary block" style="margin-top:10px" data-trouble-drill${active.length ? '' : ' disabled'}>Drill trouble spots only${active.length ? ` (${active.length})` : ''}</button>
   </div>`;
 }
+let trendSpot = null; // null = all spots, else 'setId#slotKey'
+/* The 4 spots with the most hands (for the chart's spot chips). */
+function trendSpots(hist) {
+  const m = {};
+  for (const e of hist) { const k = e.set + '#' + e.slot; (m[k] ||= { k, slot: e.slot, n: 0 }).n++; }
+  return Object.values(m).sort((a, b) => b.n - a.n).slice(0, 4);
+}
+const weekStart = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); }; // Monday
+/* Weekly accuracy: one line, the latest value labelled; tap a week for its score and hands. */
+function drawTrend(hist) {
+  const box = $('#trend'), tip = $('#trendTip'); if (!box) return;
+  const rows = hist.filter(e => !trendSpot || e.set + '#' + e.slot === trendSpot);
+  const wk = {};
+  for (const e of rows) { const w = weekStart(e.t); (wk[w] ||= { w, n: 0, c: 0 }).n++; if (e.correct) wk[w].c++; }
+  const pts = Object.values(wk).sort((a, b) => a.w - b.w).map(x => ({ ...x, acc: (100 * x.c) / x.n }));
+  const fmtW = w => new Date(w).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const say = p => `Week of ${fmtW(p.w)}: <b>${Math.round(p.acc)}%</b> · ${p.n} hand${p.n === 1 ? '' : 's'}`;
+  if (pts.length < 2) {
+    box.innerHTML = `<p class="muted">${pts.length ? 'One week of drills so far — the trend line appears after your second week.' : 'No hands yet.'}</p>`;
+    tip.innerHTML = pts.length ? say(pts[0]) : ''; return;
+  }
+  const W = box.clientWidth || 340, H = 190, L = 38, R = 16, T = 18, B = 26;
+  const lo = Math.max(0, Math.floor((Math.min(...pts.map(p => p.acc)) - 5) / 20) * 20);
+  const w0 = pts[0].w, w1 = pts[pts.length - 1].w;
+  const x = w => L + ((w - w0) / (w1 - w0)) * (W - L - R), y = v => T + ((100 - v) / (100 - lo)) * (H - T - B);
+  let g = '';
+  for (let v = lo; v <= 100; v += 20) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--dim)">${v}%</text>`;
+  const every = Math.ceil(pts.length / 4);
+  pts.forEach((p, i) => { if (i % every === 0 || i === pts.length - 1) g += `<text x="${x(p.w)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle'}" font-size="11" fill="var(--dim)">${fmtW(p.w)}</text>`; });
+  const line = `<polyline points="${pts.map(p => `${x(p.w)},${y(p.acc)}`).join(' ')}" fill="none" stroke="var(--text)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  const dots = pts.map((p, i) => `<circle cx="${x(p.w)}" cy="${y(p.acc)}" r="4.5" fill="var(--text)" stroke="var(--panel)" stroke-width="2"/><circle data-wk="${i}" cx="${x(p.w)}" cy="${y(p.acc)}" r="16" fill="transparent" style="cursor:pointer"/>`).join('');
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2], below = prev.acc > last.acc; // put the label on the side the line is NOT coming from
+  const lab = `<text x="${x(last.w) - 10}" y="${y(last.acc) + (below ? 20 : -10)}" text-anchor="end" font-size="13" font-weight="800" fill="var(--text)">${Math.round(last.acc)}%</text>`;
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Accuracy by week, latest ${Math.round(last.acc)}%">${g}${line}${dots}${lab}</svg>`;
+  tip.innerHTML = say(last);
+  box.querySelectorAll('[data-wk]').forEach(c => c.addEventListener('click', () => { tip.innerHTML = say(pts[+c.dataset.wk]); }));
+}
 function renderStats() {
   const hist = lib.history.filter(e => statsSet === 'all' || e.set === statsSet);
   const group = fn => { const m = {}; for (const e of hist) { const k = fn(e); (m[k] ||= { n: 0, c: 0 }); m[k].n++; if (e.correct) m[k].c++; } return m; };
@@ -1131,6 +1218,9 @@ function renderStats() {
   const tot = hist.length, ok = hist.filter(e => e.correct).length;
   $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">All sets</option>${sortedSets().map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
       <div><b style="font-size:22px">${tot ? Math.round((ok / tot) * 100) : 0}%</b> <span class="muted">correct over ${tot} hands</span></div></div>
+    <div class="card" data-trend-card><h2>Accuracy by week</h2>
+      <div class="chips" data-trend-chips>${[['', 'All spots'], ...trendSpots(hist).map(x => [x.k, P.prettyKey(x.slot)])].map(([v, l]) => `<button class="chip${(trendSpot || '') === v ? ' on' : ''}" data-trend="${esc(v)}">${esc(l)}</button>`).join('')}</div>
+      <div id="trend" class="trend"></div><div id="trendTip" class="trend-tip"></div></div>
     ${troubleCardHTML()}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>
@@ -1140,10 +1230,14 @@ function renderStats() {
     <div class="card"><h2>By stack</h2>${table(byStack, STACKS.map(String), k => k + 'bb')}</div>
     <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
     <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
-  $('#sset').onchange = e => { statsSet = e.target.value; renderStats(); };
+  $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
+  if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
+  drawTrend(hist);
   const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsSet === 'all' ? 'all' : [statsSet]);
 }
 $('#v-stats').addEventListener('click', e => {
+  const tc = e.target.closest('[data-trend]');
+  if (tc) { trendSpot = tc.dataset.trend || null; return renderStats(); }
   const dr = e.target.closest('[data-leak-drill],[data-leak-misses]');
   if (dr) {
     const [sid, key] = (dr.dataset.leakDrill || dr.dataset.leakMisses).split('#');
@@ -1240,7 +1334,10 @@ function renderMore() {
       <div class="row"><button class="btn" data-x="force">Force refresh</button></div></div>
     <div class="card"><h2>Drill</h2><div class="row between"><span>Trouble Spot warnings</span>
       <div class="seg" data-trouble-toggle>${[[true, 'On'], [false, 'Off']].map(([v, l]) => `<button data-trouble-set="${v}" class="${lib.settings.trouble === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-      <p class="muted">Flags hands you keep missing in a spot before you act (Practice mode only). The Stats page lists them either way.</p></div>
+      <p class="muted">Flags hands you keep missing in a spot before you act (Practice mode only). The Stats page lists them either way.</p>
+      <div class="row between" style="margin-top:10px"><span>Vibrate on a wrong answer</span>
+      <div class="seg" data-vib-toggle>${[[true, 'On'], [false, 'Off']].map(([v, l]) => `<button data-vib-set="${v}" class="${lib.settings.vibrate === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <p class="muted">A short buzz when you get one wrong; nothing when you're right.</p></div>
     <div class="card"><h2>Appearance</h2><div class="seg" style="display:inline-flex">${['auto', 'dark', 'light'].map(t => `<button data-theme="${t}" class="${lib.settings.theme === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
     <div class="card"><h2>Danger zone</h2><button class="btn danger" data-x="wipe">Erase everything on this device</button></div>
     <p class="muted" style="text-align:center">Preflop Drill · <b data-build>build ${APP_BUILD}</b> · works offline · no account</p>`;
@@ -1316,6 +1413,7 @@ $('#v-more').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.theme) { lib.settings.theme = b.dataset.theme; applyTheme(); save(); return renderMore(); }
   if (b.dataset.troubleSet) { lib.settings.trouble = b.dataset.troubleSet === 'true'; save(); return renderMore(); }
+  if (b.dataset.vibSet) { lib.settings.vibrate = b.dataset.vibSet === 'true'; save(); if (lib.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* ignore */ } } return renderMore(); }
   switch (b.dataset.x) {
     case 'export': return exportLibrary();
     case 'force': return forceRefresh();
