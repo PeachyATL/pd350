@@ -287,3 +287,7 @@ details.fold > summary{font-size:15px;font-weight:700;color:var(--dim);padding:8
 details.fold > summary::-webkit-details-marker{display:none}
 details.fold > summary::after{content:" ▸"}
 details.fold[open] > summary::after{content:" ▾"}
+
+/* Build 25: set-group toggle (Group A | Group B | All) */
+.group-toggle{display:flex;margin:8px 0 6px}
+.group-toggle button{flex:1;padding:9px 6px;font-size:15px}

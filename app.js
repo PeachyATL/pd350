@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 24; // keep in step with sw.js VERSION (pfd-v24)
+const APP_BUILD = 25; // keep in step with sw.js VERSION (pfd-v25)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -47,6 +47,7 @@ function normalizeSettings(l) {
   if (!['practice', 'test'].includes(st.drill.mode)) st.drill.mode = 'practice';
   if (typeof st.trouble !== 'boolean') st.trouble = true; // Trouble Spot warnings: default ON
   if (typeof st.vibrate !== 'boolean') st.vibrate = true; // vibrate on a wrong answer: default ON
+  if (!['A', 'B', 'all'].includes(st.groupView)) st.groupView = 'all'; // set-group toggle (Sets tab + Drill setup), remembered
 }
 function save() {
   try { localStorage.setItem(STORE, JSON.stringify(P.serialize(lib))); }
@@ -61,7 +62,8 @@ function load() {
       if (r.sets && r.sets.length) {
         lib = { sets: r.sets, history: r.history, settings: r.settings }; normalizeSettings(lib);
         const a = migrate(lib), b = migrateEP1(lib); // rename first, then EP1 (uses the new names)
-        if (a || b) save();
+        const g = r.sets.some(x => !x.groupFromFile); // sets that just got their default group: store it once, so it never shifts
+        if (a || b || g) save();
         return;
       }
     }
@@ -117,7 +119,16 @@ function migrateEP1(l) {
   if (copied) migrationNote = (migrationNote ? migrationNote + '. ' : '') + `Added EP1: ${copied} EP2 range${copied === 1 ? '' : 's'} copied as a starting point${made ? ` (${made} new EP1 set${made === 1 ? '' : 's'})` : ''}`;
   return true;
 }
-const sortedSets = () => P.sortSets(lib.sets); // by stack (10, 15, 20, 25, 40, 100), then name
+const sortedSets = () => P.sortSets(lib.sets);
+/* Sets visible under the group toggle (A | B | All); the other group is not rendered at all. */
+const visibleSets = () => sortedSets().filter(s => lib.settings.groupView === 'all' || P.setGroup(s) === lib.settings.groupView);
+const groupToggleHTML = () => `<div class="seg group-toggle" data-group-toggle role="group" aria-label="Set group">${[['A', 'Group A'], ['B', 'Group B'], ['all', 'All']].map(([v, l]) => `<button data-gview="${v}" class="${lib.settings.groupView === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+/* Drill setup: drop selected sets the toggle hides; if none remain, select the first visible one. */
+function fitDrillSetsToGroup() {
+  const d = lib.settings.drill, vis = visibleSets().map(s => s.id);
+  d.sets = d.sets.filter(id => vis.includes(id));
+  if (!d.sets.length && vis.length) { d.sets = [vis[0]]; Object.assign(d, { stack: 'any', scen: 'any', hero: 'any', vil: 'any' }); fitSetup(d, true); }
+} // by stack (10, 15, 20, 25, 40, 100), then name
 const activeSet = () => lib.sets.find(s => s.id === lib.settings.activeSetId) || lib.sets[0];
 const setById = id => lib.sets.find(s => s.id === id);
 const setName = id => (setById(id) || { name: '(deleted set)' }).name;
@@ -692,7 +703,7 @@ const warningsOn = d => lib.settings.trouble && d.mode !== 'test';
 function renderDrill() {
   if (drill.phase === 'play') return renderPlay();
   if (drill.phase === 'done') return renderDone();
-  normalizeSettings(lib); const d = lib.settings.drill; // normalise first, then hold the live settings object
+  normalizeSettings(lib); fitDrillSetsToGroup(); const d = lib.settings.drill; // normalise, hide-aware set selection, then hold the live settings object
   fitSetup(d, false);
   const cov = coverage(d), av = available(d, cov);
   const pool = poolFor(d); const live = pool.filter(x => x.playable); const dead = pool.length - live.length;
@@ -702,7 +713,7 @@ function renderDrill() {
   if (!live.length) why = !d.sets.length ? 'Pick at least one set.' : !cov.length ? (pool.length ? 'Every range in the selected sets is 100% fold — nothing to deal.' : 'The selected sets have no ranges yet — build them in Ranges.') : `No slots match ${readback(d)} in the selected sets.`;
   $('#v-drill').innerHTML = `<div class="card">
     <h2>Drill setup</h2>
-    <div class="chiplabel">Sets — multi-select</div>${chipsHTML(sortedSets().map(s => ({ v: s.id, l: s.name })), v => d.sets.includes(v), 'dset', { multi: true })}
+    <div class="chiplabel">Sets — multi-select</div>${groupToggleHTML()}${chipsHTML(visibleSets().map(s => ({ v: s.id, l: s.name })), v => d.sets.includes(v), 'dset', { multi: true })}
     <div class="covers" data-covers>Covers: ${coversText(cov)}</div>
     <div class="chiplabel">Stack</div>${chipsHTML(['any', ...STACKS].map(s => ({ v: s, l: s === 'any' ? 'Any' : s + 'bb' })), v => String(d.stack) === String(v), 'dstack', { na: v => na('stack', v) })}
     <div class="chiplabel">Scenario</div>${chipsHTML([{ v: 'any', l: 'Any' }, ...SCEN.map(s => ({ v: s.id, l: s.name }))], v => d.scen === v, 'dscen', { na: v => na('scen', v) })}
@@ -997,6 +1008,7 @@ $('#v-drill').addEventListener('click', e => {
     setupMsg = `No ${what} slots in the selected sets.`; return renderDrill();
   }
   setupMsg = '';
+  if (d.gview) { lib.settings.groupView = d.gview; fitDrillSetsToGroup(); save(); return renderDrill(); }
   if (d.dset) {
     const i = ds.sets.indexOf(d.dset);
     if (i < 0) ds.sets.push(d.dset); else if (ds.sets.length > 1) ds.sets.splice(i, 1); else { toast('Pick at least one set'); return; }
@@ -1033,7 +1045,7 @@ function newSetDialog() {
     $('#nsOk', root).onclick = () => {
       const name = $('#nsName', root).value.trim(); if (!name) { $('#nsErr', root).textContent = 'Please enter a name.'; return; }
       const stackBb = +$('#nsStack', root).value;
-      const ns = { id: uid(), name, created: Date.now(), stackBb, slots: {} };
+      const ns = { id: uid(), name, created: Date.now(), group: lib.settings.groupView === 'B' ? 'B' : 'A', stackBb, slots: {} };
       lib.sets.push(ns); lib.settings.activeSetId = ns.id; ed.stack = stackBb;
       save(); closeModal(); render(); toast(`Created "${ns.name}" (${stackBb}bb) — all slots empty`);
     };
@@ -1041,8 +1053,11 @@ function newSetDialog() {
 }
 function renderSets() {
   const act = lib.settings.activeSetId;
+  const vis = visibleSets();
   $('#v-sets').innerHTML = `<div class="card"><div class="row between"><h2>Range sets</h2><button class="btn small primary" data-s="new">+ New empty set</button></div>
-    <div class="list">${sortedSets().map(s => {
+    ${groupToggleHTML()}
+    ${vis.length ? '' : `<p class="muted" data-group-empty>No sets in Group ${lib.settings.groupView} yet.</p>`}
+    <div class="list">${vis.map(s => {
       const n = Object.keys(s.slots).length; const st = P.setStack(s);
       return `<div class="item" data-setrow="${esc(s.name)}"><div class="grow"><div class="name">${esc(s.name)} ${s.id === act ? '<span class="badge-active">EDITING</span>' : ''}</div>
         <div class="muted">${st ? st + 'bb · ' : ''}${n} slot${n === 1 ? '' : 's'} set · all others EMPTY</div>
@@ -1051,6 +1066,7 @@ function renderSets() {
           <button class="btn small" data-s="slots" data-id="${s.id}">Slots</button>
           <button class="btn small" data-s="rename" data-id="${s.id}">Rename</button>
           <button class="btn small" data-s="dup" data-id="${s.id}">Duplicate</button>
+          <button class="btn small" data-s="move" data-id="${s.id}">Move to Group ${P.setGroup(s) === 'A' ? 'B' : 'A'}</button>
           <button class="btn small" data-s="text" data-id="${s.id}">Text</button>
           <button class="btn small danger" data-s="del" data-id="${s.id}">Delete</button>
         </div></div></div>`;
@@ -1062,7 +1078,12 @@ function renderSets() {
 $('#v-sets').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const s = b.dataset.id && setById(b.dataset.id);
+  if (b.dataset.gview) { lib.settings.groupView = b.dataset.gview; save(); return renderSets(); }
   switch (b.dataset.s) {
+    case 'move': {
+      s.group = P.setGroup(s) === 'A' ? 'B' : 'A';
+      toast(`"${s.name}" moved to Group ${s.group}`); break;
+    }
     case 'new': return newSetDialog();
     case 'use': lib.settings.activeSetId = s.id; if (P.setStack(s)) ed.stack = P.setStack(s); break;
     case 'slots': return slotsDialog(s);
@@ -1072,7 +1093,7 @@ $('#v-sets').addEventListener('click', async e => {
       s.name = name.trim(); toast('Renamed — ranges and history kept'); break;
     }
     case 'dup': {
-      const ns = { id: uid(), name: uniqueName(s.name + ' copy'), created: Date.now(), slots: clone(s.slots) };
+      const ns = { id: uid(), name: uniqueName(s.name + ' copy'), created: Date.now(), group: P.setGroup(s), slots: clone(s.slots) };
       lib.sets.splice(lib.sets.indexOf(s) + 1, 0, ns); toast('Duplicated'); break;
     }
     case 'text': {
@@ -1408,6 +1429,7 @@ function mergeLibrary(r) {
     const ex = setById(s.id);
     if (ex) {
       ex.name = s.name; if (s.stackBb != null) ex.stackBb = s.stackBb;
+      if (s.groupFromFile) ex.group = s.group;
       for (const [k, slot] of Object.entries(s.slots)) ex.slots[k] = slot;
       updated++;
     } else { lib.sets.push(s); added++; }

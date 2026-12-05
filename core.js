@@ -216,6 +216,9 @@
     const st = [...new Set(Object.keys(set.slots || {}).map(k => parseKey(k).stack))].sort((a, b) => a - b);
     return st.length ? st[0] : null;
   }
+  /* Set groups: "A" or "B". Default for a set with no group: name starting with "*" -> B, else A. */
+  const defaultGroup = name => (String(name).trimStart().startsWith('*') ? 'B' : 'A');
+  const setGroup = set => (set.group === 'A' || set.group === 'B' ? set.group : defaultGroup(set.name));
   /* Set lists sort by stack (numerically), then by name — never by name alone. Sets with no stack go last. */
   function sortSets(sets) {
     return sets.slice().sort((a, b) => {
@@ -260,7 +263,7 @@
       app: 'preflop-drill',
       exportedAt: new Date().toISOString(),
       sets: lib.sets.map(s => ({
-        id: s.id, name: s.name, created: s.created, stack_bb: setStack(s),
+        id: s.id, name: s.name, created: s.created, group: setGroup(s), stack_bb: setStack(s),
         slots: Object.keys(s.slots).sort(sortKeys).map(k => {
           const p = parseKey(k); const sl = s.slots[k];
           const o = { stack_bb: p.stack, scenario: p.scen, hero: p.hero, villain: p.vil === '-' ? null : p.vil };
@@ -313,7 +316,9 @@
         slots[k] = { u: res.u, facing, verified, updated: Date.now() };
       });
       const stackBb = STACKS.includes(+s.stack_bb) ? +s.stack_bb : null; // set metadata; derived from slots when absent
-      return { id: s.id ? String(s.id) : newId(), name, created: s.created || Date.now(), stackBb, slots };
+      // group: kept when the file has one; otherwise a name starting with "*" is Group B, everything else Group A
+      const hasGroup = s.group === 'A' || s.group === 'B';
+      return { id: s.id ? String(s.id) : newId(), name, created: s.created || Date.now(), group: hasGroup ? s.group : defaultGroup(name), groupFromFile: hasGroup, stackBb, slots };
     });
     const history = Array.isArray(data.history) ? data.history.filter(e => e && e.set && e.slot && e.hand) : [];
     return { sets, history, settings: data.settings && typeof data.settings === 'object' ? data.settings : {}, errors };
@@ -448,7 +453,7 @@
     RANKS, ACTS, UNITS, STACKS, POS, SCEN, SCEN_NAME, FILL_ORDER, HANDS, HAND, FOLD, mix, isFold, played, w, fmtW,
     villainsFor, callersFor, heroesFor, slotKey, parseKey, validKey, prettyKey, sortKeys, totals,
     parseWeight, expandSpec, parseImportText, applyActionLists, actionListText, slotToText, anomalies,
-    serialize, deserialize, setStack, sortSets, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
+    serialize, deserialize, setStack, sortSets, setGroup, defaultGroup, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PFD; else root.PFD = PFD;
 })(typeof window !== 'undefined' ? window : globalThis);
