@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 25; // keep in step with sw.js VERSION (pfd-v25)
+const APP_BUILD = 26; // keep in step with sw.js VERSION (pfd-v26)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1173,9 +1173,15 @@ function mergeDialog() {
 // STATS
 // =====================================================================
 let statsSet = 'all';
+/* What Stats covers: 'all' (every set, toggle on All) or a list of set ids — the chosen set, or every set in the visible group. */
+function statsScope() {
+  if (statsSet !== 'all' && !visibleSets().some(x => x.id === statsSet)) statsSet = 'all'; // chosen set now hidden by the toggle
+  if (statsSet !== 'all') return [statsSet];
+  return lib.settings.groupView === 'all' ? 'all' : visibleSets().map(x => x.id);
+}
 const foldOpen = { cleared: false, across: false }; // Stats: both lists start folded; remembered while the app is open
 function troubleCardHTML() {
-  const sets = statsSet === 'all' ? 'all' : [statsSet];
+  const sets = statsScope();
   const list = troubleList(sets), active = list.filter(x => x.flagged), cleared = list.filter(x => !x.flagged);
   // softer cross-spot note: hands missed in 3+ different spots (Leaks page only)
   const spots = {};
@@ -1231,7 +1237,8 @@ function drawTrend(hist) {
   box.querySelectorAll('[data-wk]').forEach(c => c.addEventListener('click', () => { tip.innerHTML = say(pts[+c.dataset.wk]); }));
 }
 function renderStats() {
-  const hist = lib.history.filter(e => statsSet === 'all' || e.set === statsSet);
+  const scope = statsScope();
+  const hist = lib.history.filter(e => scope === 'all' || scope.includes(e.set));
   const group = fn => { const m = {}; for (const e of hist) { const k = fn(e); (m[k] ||= { n: 0, c: 0 }); m[k].n++; if (e.correct) m[k].c++; } return m; };
   const table = (m, order, label) => {
     const rows = order.filter(k => m[k]);
@@ -1245,7 +1252,7 @@ function renderStats() {
   }
   const leaks = Object.values(spots).filter(s => s.miss).sort((a, b) => b.miss - a.miss || a.n - b.n).slice(0, 15);
   const tot = hist.length, ok = hist.filter(e => e.correct).length;
-  $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">All sets</option>${sortedSets().map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+  $('#v-stats').innerHTML = `<div class="card"><label class="field"><span>Show stats for</span><select id="sset"><option value="all">${lib.settings.groupView === 'all' ? 'All sets' : `All Group ${lib.settings.groupView} sets`}</option>${visibleSets().map(s => `<option value="${s.id}"${s.id === statsSet ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
       <div><b style="font-size:22px">${tot ? Math.round((ok / tot) * 100) : 0}%</b> <span class="muted">correct over ${tot} hands</span></div></div>
     <div class="card" data-trend-card><h2>Accuracy by week</h2>
       <div class="chips" data-trend-chips>${[['', 'All spots'], ...trendSpots(hist).map(x => [x.k, P.prettyKey(x.slot)])].map(([v, l]) => `<button class="chip${(trendSpot || '') === v ? ' on' : ''}" data-trend="${esc(v)}">${esc(l)}</button>`).join('')}</div>
@@ -1263,7 +1270,7 @@ function renderStats() {
   document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
   drawTrend(hist);
-  const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsSet === 'all' ? 'all' : [statsSet]);
+  const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsScope());
 }
 $('#v-stats').addEventListener('click', e => {
   const tc = e.target.closest('[data-trend]');
