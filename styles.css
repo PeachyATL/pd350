@@ -1,20 +1,20 @@
 :root,html[data-theme=dark]{
   --bg:#12151c; --panel:#1b2029; --panel2:#232a35; --line:#2f3745; --text:#e8ecf2; --dim:#8b95a5;
   --empty:#262c38; --emptytxt:#6f7a8c; --hatch1:#1b2029; --hatch2:#232937; --felt1:#1f6b43; --felt2:#134a2e;
-  --raise:#2563eb; --call:#b07d00; --jam:#9333ea; --fold:#64748b; --t-raise:#8fb0ff; --t-call:#f2c14e; --t-jam:#c99bff; --accent:#e2e8f0; --accent-ink:#0f172a; --ok:#2fa85a; --bad:#e0533d; --warn:#ffd23f;
+  --raise:#2563eb; --call:#b07d00; --jam:#9333ea; --fold:#64748b; --t-raise:#8fb0ff; --t-call:#f2c14e; --t-jam:#c99bff; --t-fold:#94a3b8; --accent:#e2e8f0; --accent-ink:#0f172a; --ok:#2fa85a; --bad:#e0533d; --warn:#ffd23f;
   --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
   color-scheme:dark;
 }
 html[data-theme=light]{
   --bg:#eef1f5; --panel:#ffffff; --panel2:#f1f3f7; --line:#d5dae3; --text:#18202c; --dim:#5d6878;
   --empty:#e4e8ee; --emptytxt:#8a94a3; --hatch1:#f4f6f9; --hatch2:#e6e9ef; --felt1:#2a8a57; --felt2:#1d6b42;
-  --accent:#334155; --accent-ink:#fff; --t-raise:#1d4ed8; --t-call:#946200; --t-jam:#7e22ce; --warn:#d18f00; color-scheme:light;
+  --accent:#334155; --accent-ink:#fff; --t-raise:#1d4ed8; --t-call:#946200; --t-jam:#7e22ce; --t-fold:#64748b; --warn:#d18f00; color-scheme:light;
 }
 @media (prefers-color-scheme: light){
   html[data-theme=auto]{
     --bg:#eef1f5; --panel:#ffffff; --panel2:#f1f3f7; --line:#d5dae3; --text:#18202c; --dim:#5d6878;
     --empty:#e4e8ee; --emptytxt:#8a94a3; --hatch1:#f4f6f9; --hatch2:#e6e9ef; --felt1:#2a8a57; --felt2:#1d6b42;
-    --accent:#334155; --accent-ink:#fff; --t-raise:#1d4ed8; --t-call:#946200; --t-jam:#7e22ce; --warn:#d18f00; color-scheme:light;
+    --accent:#334155; --accent-ink:#fff; --t-raise:#1d4ed8; --t-call:#946200; --t-jam:#7e22ce; --t-fold:#64748b; --warn:#d18f00; color-scheme:light;
   }
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -300,3 +300,6 @@ details.fold[open] > summary::after{content:" ▾"}
 .leak-pct{display:flex;flex-direction:column;align-items:flex-end;line-height:1.15}
 .leak-pct b{font-size:20px}
 .leak-pct span{font-size:12px}
+/* Build 30: mistakes list — "Fold / Jam": your choice in the text colour, the correct play in its action colour */
+.mistake-acts{white-space:nowrap;text-align:right;font-weight:600;color:var(--text)}
+.mistake-acts b{font-weight:800}

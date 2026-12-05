@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 29; // keep in step with sw.js VERSION (pfd-v29)
+const APP_BUILD = 30; // keep in step with sw.js VERSION (pfd-v30)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1008,7 +1008,7 @@ function answer(a) {
   c.answered = true; c.chosen = a; c.correct = P.grade(u, a, drill.d.grade, c.roll);
   drill.n++; if (c.correct) drill.correct++;
   const cards = c.cards.map(([rk, s]) => rk + s);
-  drill.results.push({ key: c.key, setId: c.setId, hand: c.hand, cards, chosen: a, correct: c.correct, dealt: c.dealt });
+  drill.results.push({ key: c.key, setId: c.setId, hand: c.hand, cards, chosen: a, correct: c.correct, dealt: c.dealt, grade: drill.d.grade, roll: c.roll });
   const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: ACTS[a], correct: c.correct, mode: drill.d.grade };
   if (drill.d.grade !== 'off') e.roll = c.roll;
   lib.history.push(e); if (lib.history.length > 25000) lib.history.splice(0, lib.history.length - 25000);
@@ -1024,6 +1024,18 @@ function mixLine(r) {
   const n = [0, 0, 0, 0]; dealt.forEach(x => n[x.dealt]++);
   return `<div class="muted" data-mix style="margin-top:6px">Hands dealt: ${[2, 1, 3, 0].filter(a => n[a]).map(a => `${ACT_NAME[a]} ${n[a]}`).join(' · ')}</div>`;
 }
+/* Mistakes list: what you chose (plain text) / the correct play in its action colour. RNG Off: every action in the mix,
+   most frequent first ("Raise or Call"); with RNG grading: the action the roll called for. */
+function mistakeActsHTML(x) {
+  const slot = setById(x.setId) && setById(x.setId).slots[x.key]; const lab = LABELS[P.parseKey(x.key).scen];
+  let right = [];
+  if (slot) {
+    const u = mix(slot, x.hand);
+    if (!x.grade || x.grade === 'off') right = [0, 1, 2, 3].filter(a => u[a] > 0).sort((a, b) => u[b] - u[a]);
+    else { const b = P.rngBands(u, x.grade).find(b => x.roll >= b.lo && x.roll <= b.hi); if (b) right = [b.a]; }
+  }
+  return `<span class="mistake-acts" data-mistake-acts><span data-chose>${lab[x.chosen]}</span>${right.length ? ` / ${right.map(a => `<b data-should="${ACTS[a]}" style="color:var(--t-${ACTS[a]})">${lab[a]}</b>`).join(' or ')}` : ''}</span>`;
+}
 function renderDone() {
   const r = drill.results; const wrong = r.filter(x => !x.correct);
   const allClear = drill.allCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All trouble spots in this selection are cleared.</b></div>`
@@ -1032,7 +1044,7 @@ function renderDone() {
   const mistakeItems = [...new Map(wrong.map(x => { const it = { set: x.setId, slot: x.key, hand: x.hand }; return [listKey(it), it]; })).values()];
   $('#v-drill').innerHTML = `<div class="done-screen">` + allClear + `<div class="card" style="text-align:center"><h2>Session complete</h2>
     <div style="font-size:34px;font-weight:800">${drill.correct}/${drill.n}</div><div class="muted">${drill.n ? Math.round((drill.correct / drill.n) * 100) : 0}% · ${GRADE[drill.d.grade]}</div>${mixLine(r)}</div>
-    ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div>
+    ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span>${mistakeActsHTML(x)}</div>`).join('')}</div>
       <button class="btn primary block" style="margin-top:10px" data-drill-mistakes>Drill these mistakes (${mistakeItems.length})</button>
       <div class="muted" style="margin-top:6px">Each stays in until you get it right 3 times in a row.</div></div>` : ''}
     <div class="row"><button class="btn primary grow" data-again>Same drill again</button><button class="btn grow" data-setup>Change setup</button></div></div>`;
