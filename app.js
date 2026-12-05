@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 27; // keep in step with sw.js VERSION (pfd-v27)
+const APP_BUILD = 28; // keep in step with sw.js VERSION (pfd-v28)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -216,11 +216,12 @@ function gridHTML(slot, o = {}) {
 }
 function legendHTML(scen) {
   const lab = LABELS[scen] || ACT_NAME;
-  return `<div class="legend">${P.FILL_ORDER.map(a => `<span><i style="background:${HEX[a]}"></i>${lab[a]}</span>`).join('')}<span><i style="background:var(--empty);border:1px solid var(--line)"></i>Fold</span></div>`;
+  return `<div class="legend">${[3, 2, 1].map(a => `<span><i style="background:${HEX[a]}"></i>${lab[a]}</span>`).join('')}<span><i style="background:var(--empty);border:1px solid var(--line)"></i>Fold</span></div>`;
 }
 function totalsHTML(slot, scen) {
   const t = P.totals(slot); const lab = LABELS[scen];
-  return `<div class="totals">${[2, 1, 3, 0].map(a => `<div><b style="color:${TXT(a)}" data-total="${ACTS[a]}">${pct2(t[a])}</b>${lab[a]}</div>`).join('')}</div>`;
+  // same left-to-right order as the drill buttons (Jam · Raise/3-Bet · Call/Limp · Fold), so each box sits under its button
+  return `<div class="totals">${[3, 2, 1, 0].map(a => `<div><b style="color:${TXT(a)}" data-total="${ACTS[a]}">${pct2(t[a])}</b>${lab[a]}</div>`).join('')}</div>`;
 }
 const pctU = units => units * 5 + '%'; // 0.05-step units -> percent (exact: 17 -> 85%)
 /* Stacked bar for one hand: only the actions it uses, raise | call | jam | fold, widths = weights, labelled in %.
