@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 26; // keep in step with sw.js VERSION (pfd-v26)
+const APP_BUILD = 27; // keep in step with sw.js VERSION (pfd-v27)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -25,7 +25,7 @@ const pct2 = x => x.toFixed(2) + '%';
 // ---------- state ----------
 const STORE = 'preflopDrill.v2';
 let lib;
-const DEFAULT_DRILL = { sets: [], stack: 'any', scen: 'any', hero: 'any', vil: 'any', grade: 'off', length: 20, deal: 'real', edge: true, mode: 'practice' };
+const DEFAULT_DRILL = { sets: [], stack: [], scen: [], hero: 'any', vil: 'any', grade: 'off', length: 20, deal: 'real', edge: true, mode: 'practice' };
 const DEAL = { real: 'Real frequencies', border: 'Range + nearby folds', range: 'Range only' };
 
 function freshLib() {
@@ -33,6 +33,11 @@ function freshLib() {
   return { sets: [{ id, name: 'My Ranges', created: Date.now(), slots: {} }], history: [],
     settings: { activeSetId: id, theme: 'auto', drill: { ...DEFAULT_DRILL, sets: [id] } } };
 }
+/* Drill setup: Stack and Scenario are multi-select lists ([] = Any). Older settings held one value or 'any'. */
+const asList = v => (v === 'any' || v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+const stackSel = d => asList(d.stack).map(Number).filter(x => STACKS.includes(x)).sort((a, b) => a - b);
+const scenSel = d => { const l = asList(d.scen).map(String); return SCEN.map(x => x.id).filter(x => l.includes(x)); };
+const pickOk = (sel, v) => !sel.length || sel.includes(v);
 function normalizeSettings(l) {
   const st = (l.settings ||= {});
   if (!l.sets.some(s => s.id === st.activeSetId)) st.activeSetId = l.sets[0].id;
@@ -41,6 +46,7 @@ function normalizeSettings(l) {
   for (const [k, v] of Object.entries(DEFAULT_DRILL)) if (!(k in st.drill)) st.drill[k] = Array.isArray(v) ? v.slice() : v; // in place: never swap the object
   st.drill.sets = (st.drill.sets || []).filter(id => l.sets.some(s => s.id === id));
   if (!st.drill.sets.length) st.drill.sets = [st.activeSetId];
+  st.drill.stack = stackSel(st.drill); st.drill.scen = scenSel(st.drill);
   if (!['off', 'low', 'high'].includes(st.drill.grade)) st.drill.grade = 'off';
   if (!DEAL[st.drill.deal]) st.drill.deal = 'real';
   if (typeof st.drill.edge !== 'boolean') st.drill.edge = true;
@@ -127,7 +133,7 @@ const groupToggleHTML = () => `<div class="seg group-toggle" data-group-toggle r
 function fitDrillSetsToGroup() {
   const d = lib.settings.drill, vis = visibleSets().map(s => s.id);
   d.sets = d.sets.filter(id => vis.includes(id));
-  if (!d.sets.length && vis.length) { d.sets = [vis[0]]; Object.assign(d, { stack: 'any', scen: 'any', hero: 'any', vil: 'any' }); fitSetup(d, true); }
+  if (!d.sets.length && vis.length) { d.sets = [vis[0]]; Object.assign(d, { stack: [], scen: [], hero: 'any', vil: 'any' }); fitSetup(d, true); }
 } // by stack (10, 15, 20, 25, 40, 100), then name
 const activeSet = () => lib.sets.find(s => s.id === lib.settings.activeSetId) || lib.sets[0];
 const setById = id => lib.sets.find(s => s.id === id);
@@ -635,8 +641,8 @@ function poolFor(d) {
     const s = setById(sid); if (!s) continue;
     for (const [k, slot] of Object.entries(s.slots)) {
       const p = P.parseKey(k);
-      if (d.stack !== 'any' && p.stack !== +d.stack) continue;
-      if (d.scen !== 'any' && p.scen !== d.scen) continue;
+      if (!pickOk(stackSel(d), p.stack)) continue;
+      if (!pickOk(scenSel(d), p.scen)) continue;
       if (d.hero !== 'any' && p.hero !== d.hero) continue;
       if (d.vil !== 'any' && p.vil !== d.vil) continue;
       out.push({ setId: sid, key: k, playable: HANDS.some(h => played(mix(slot, h.name))) });
@@ -646,8 +652,9 @@ function poolFor(d) {
 }
 function readback(d) {
   const hero = d.hero === 'any' ? 'Any position' : d.hero;
-  const vil = d.scen === 'open' ? '' : d.vil === 'any' ? ' vs any villain' : ` vs ${d.vil}`;
-  return `${hero}${vil} · ${d.scen === 'any' ? 'Any scenario' : SCEN_NAME[d.scen]} · ${d.stack === 'any' ? 'Any stack' : d.stack + 'bb'}`;
+  const sc = scenSel(d), st = stackSel(d), onlyOpen = sc.length === 1 && sc[0] === 'open';
+  const vil = onlyOpen ? '' : d.vil === 'any' ? ' vs any villain' : ` vs ${d.vil}`;
+  return `${hero}${vil} · ${sc.length ? sc.map(x => SCEN_NAME[x]).join(' + ') : 'Any scenario'} · ${st.length ? st.map(x => x + 'bb').join(' + ') : 'Any stack'}`;
 }
 /* What the selected sets actually contain (drillable slots only). Filters are derived from this, so a pick that
    doesn't exist in the sets can't be made. */
@@ -659,8 +666,8 @@ function coverage(d) {
   }
   return out;
 }
-const covWhere = (cov, d, skip) => cov.filter(p => (skip === 'stack' || d.stack === 'any' || p.stack === +d.stack) &&
-  (skip === 'scen' || d.scen === 'any' || p.scen === d.scen) && (skip === 'hero' || d.hero === 'any' || p.hero === d.hero) &&
+const covWhere = (cov, d, skip) => cov.filter(p => (skip === 'stack' || pickOk(stackSel(d), p.stack)) &&
+  (skip === 'scen' || pickOk(scenSel(d), p.scen)) && (skip === 'hero' || d.hero === 'any' || p.hero === d.hero) &&
   (skip === 'vil' || d.vil === 'any' || p.vil === d.vil));
 const uniq = a => [...new Set(a)];
 /* Options still available for each filter, given the other filters. */
@@ -673,13 +680,16 @@ function available(d, cov) {
 /* Keep the setup valid: a pick the selection doesn't contain falls back to Any. On a change of sets (autoPick),
    a filter with exactly one option in the selection is picked automatically (stack, then hero). */
 function fitSetup(d, autoPick) {
+  d.stack = stackSel(d); d.scen = scenSel(d);
   const cov = coverage(d); if (!cov.length) return;
   for (let pass = 0; pass < 2; pass++) for (const f of ['stack', 'scen', 'hero', 'vil']) {
-    const av = available(d, cov)[f];
-    if (d[f] !== 'any' && !av.map(String).includes(String(d[f]))) d[f] = 'any';
+    const av = available(d, cov)[f].map(String);
+    // multi-select picks are only dropped when the selected sets don't contain them at all — never because of another filter
+    if (f === 'stack' || f === 'scen') { const inSets = uniq(cov.map(p => String(p[f]))); d[f] = d[f].filter(v => inSets.includes(String(v))); }
+    else if (d[f] !== 'any' && !av.includes(String(d[f]))) d[f] = 'any';
   }
   if (autoPick) {
-    const st = uniq(cov.map(p => p.stack)); if (st.length === 1) d.stack = st[0];
+    const st = uniq(cov.map(p => p.stack)); if (st.length === 1) d.stack = [st[0]];
     const he = uniq(covWhere(cov, d, 'hero').map(p => p.hero)); if (he.length === 1) d.hero = he[0];
   }
 }
@@ -715,10 +725,10 @@ function renderDrill() {
     <h2>Drill setup</h2>
     <div class="chiplabel">Sets — multi-select</div>${groupToggleHTML()}${chipsHTML(visibleSets().map(s => ({ v: s.id, l: s.name })), v => d.sets.includes(v), 'dset', { multi: true })}
     <div class="covers" data-covers>Covers: ${coversText(cov)}</div>
-    <div class="chiplabel">Stack</div>${chipsHTML(['any', ...STACKS].map(s => ({ v: s, l: s === 'any' ? 'Any' : s + 'bb' })), v => String(d.stack) === String(v), 'dstack', { na: v => na('stack', v) })}
-    <div class="chiplabel">Scenario</div>${chipsHTML([{ v: 'any', l: 'Any' }, ...SCEN.map(s => ({ v: s.id, l: s.name }))], v => d.scen === v, 'dscen', { na: v => na('scen', v) })}
+    <div class="chiplabel">Stack — pick one or more</div>${chipsHTML(['any', ...STACKS].map(s => ({ v: s, l: s === 'any' ? 'Any' : s + 'bb' })), v => (v === 'any' ? !d.stack.length : d.stack.includes(+v)), 'dstack', { na: v => na('stack', v), multi: true })}
+    <div class="chiplabel">Scenario — pick one or more</div>${chipsHTML([{ v: 'any', l: 'Any' }, ...SCEN.map(s => ({ v: s.id, l: s.name }))], v => (v === 'any' ? !d.scen.length : d.scen.includes(v)), 'dscen', { na: v => na('scen', v), multi: true })}
     <div class="chiplabel">Hero position</div>${chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.hero === v, 'dhero', { na: v => na('hero', v) })}
-    <div class="chiplabel">Villain position</div>${d.scen === 'open' ? '<div class="muted">— (open: no villain)</div>' : chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.vil === v, 'dvil', { na: v => na('vil', v) })}
+    <div class="chiplabel">Villain position</div>${d.scen.length === 1 && d.scen[0] === 'open' ? '<div class="muted">— (open: no villain)</div>' : chipsHTML(pos.map(p => ({ v: p, l: p === 'any' ? 'Any' : p })), v => d.vil === v, 'dvil', { na: v => na('vil', v) })}
     ${setupMsg ? `<div class="warn" data-setup-msg style="margin-top:6px">${esc(setupMsg)}</div>` : ''}
     <div class="row" style="margin-top:6px">
       <label class="field grow"><span>Grading</span><select id="grade">
@@ -791,9 +801,18 @@ function startDrill() {
 }
 /* Real frequencies: build the next block of deals. Slots are spread at random; within each slot the
    action mix matches that slot's range (core.stratifiedDeals). Endless sessions refill in blocks of 100. */
+/* Pick the next range for a deal. With 2+ scenarios picked, each picked scenario is equally likely; with 2+ stacks picked,
+   each picked stack is equally likely within it; then any matching range. With Any (or one pick) it's every range equally, as before. */
+function pickSlot(pool, d) {
+  const by = (list, key) => { const g = {}; for (const x of list) (g[key(x)] ||= []).push(x); const ks = Object.keys(g); return g[ks[Math.floor(Math.random() * ks.length)]]; };
+  let c = pool;
+  if (scenSel(d).length > 1) c = by(c, x => P.parseKey(x.key).scen);
+  if (stackSel(d).length > 1) c = by(c, x => P.parseKey(x.key).stack);
+  return c[Math.floor(Math.random() * c.length)];
+}
 function fillQueue(k) {
   const per = new Map();
-  for (let i = 0; i < k; i++) { const it = drill.pool[Math.floor(Math.random() * drill.pool.length)]; per.set(it, (per.get(it) || 0) + 1); }
+  for (let i = 0; i < k; i++) { const it = pickSlot(drill.pool, drill.d); per.set(it, (per.get(it) || 0) + 1); }
   const q = [];
   for (const [it, n] of per) {
     const slot = setById(it.setId).slots[it.key];
@@ -829,7 +848,7 @@ function nextSpot() {
     if (!drill.queue.length) fillQueue(+drill.d.length || 100);
     const q = drill.queue.shift(); it = q.it; hand = q.hand; dealt = q.a;
   } else {
-    it = pool[Math.floor(Math.random() * pool.length)];
+    it = pickSlot(pool, drill.d);
     hand = P.dealHand(setById(it.setId).slots[it.key], Math.random, drill.d.deal);
   }
   dealSpot(it, hand, dealt);
@@ -1012,10 +1031,10 @@ $('#v-drill').addEventListener('click', e => {
   if (d.dset) {
     const i = ds.sets.indexOf(d.dset);
     if (i < 0) ds.sets.push(d.dset); else if (ds.sets.length > 1) ds.sets.splice(i, 1); else { toast('Pick at least one set'); return; }
-    Object.assign(ds, { stack: 'any', scen: 'any', hero: 'any', vil: 'any' }); fitSetup(ds, true); // the sets bring their own setup
+    Object.assign(ds, { stack: [], scen: [], hero: 'any', vil: 'any' }); fitSetup(ds, true); // the sets bring their own setup
   }
-  else if (d.dstack) ds.stack = d.dstack === 'any' ? 'any' : +d.dstack;
-  else if (d.dscen) ds.scen = d.dscen;
+  else if (d.dstack) { const l = stackSel(ds), v = +d.dstack; ds.stack = d.dstack === 'any' ? [] : l.includes(v) ? l.filter(x => x !== v) : [...l, v].sort((a, b) => a - b); }
+  else if (d.dscen) { const l = scenSel(ds); ds.scen = d.dscen === 'any' ? [] : l.includes(d.dscen) ? l.filter(x => x !== d.dscen) : SCEN.map(x => x.id).filter(x => x === d.dscen || l.includes(x)); }
   else if (d.dhero) ds.hero = d.dhero;
   else if (d.dvil) ds.vil = d.dvil;
   else if (d.dlen !== undefined) ds.length = +d.dlen;
