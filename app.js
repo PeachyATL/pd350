@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 28; // keep in step with sw.js VERSION (pfd-v28)
+const APP_BUILD = 29; // keep in step with sw.js VERSION (pfd-v29)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -794,6 +794,19 @@ function startTroubleDrill(sets) {
   drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [] };
   nextSpot(); showTab('drill'); // deal first, then show
 }
+/* List drills: a fixed list of hand-in-spot items (this session's mistakes, or hands missed across spots).
+   Each stays in until answered right 3 times in a row in this drill (a miss resets it); the drill ends when all are cleared. */
+const LIST_CLEAR = 3;
+const listKey = x => x.set + '#' + x.slot + '#' + x.hand;
+function startListDrill(items, kind) {
+  const seen = new Set();
+  items = items.filter(x => { const s = setById(x.set); if (!s || !s.slots[x.slot] || !HAND[x.hand] || seen.has(listKey(x))) return false; seen.add(listKey(x)); return true; });
+  if (!items.length) { toast('Nothing to drill'); return; }
+  const d = clone(lib.settings.drill); d.length = 0; d.deal = 'list'; d.list = { kind, items }; d.sets = [...new Set(items.map(x => x.set))];
+  drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [], streak: {} };
+  nextSpot(); showTab('drill');
+}
+const listLeft = () => drill.d.list.items.filter(x => (drill.streak[listKey(x)] || 0) < LIST_CLEAR);
 function startDrill() {
   const d = clone(lib.settings.drill);
   const pool = poolFor(d).filter(x => x.playable); if (!pool.length) return;
@@ -839,6 +852,12 @@ function nextSpot() {
     let r = Math.random() * items.reduce((a, [, n]) => a + n, 0), pick = items[0][0];
     for (const [h, n] of items) { if ((r -= n) < 0) { pick = h; break; } }
     it = { setId: drill.d.spot.setId, key: drill.d.spot.key }; hand = HAND[pick];
+  } else if (drill.d.list) {
+    const left = listLeft();
+    if (!left.length) { drill.phase = 'done'; drill.allListCleared = true; return renderDrill(); }
+    const choices = left.length > 1 && drill.cur ? left.filter(x => !(x.set === drill.cur.setId && x.slot === drill.cur.key && x.hand === drill.cur.hand)) : left;
+    const pick = choices[Math.floor(Math.random() * choices.length)];
+    it = { setId: pick.set, key: pick.slot }; hand = HAND[pick.hand];
   } else if (drill.d.troubleOnly) {
     const items = troubleList(drill.d.troubleSets).filter(x => x.flagged);
     if (!items.length) { drill.phase = 'done'; drill.allCleared = true; return renderDrill(); }
@@ -921,7 +940,7 @@ function renderPlay() {
   const total = +drill.d.length;
   const warn = c.trouble && warningsOn(drill.d);
   const top = warn ? `<div class="progress trouble" data-trouble role="alert"><span>⚠ <b>Trouble Spot</b> — you've missed this one ${c.trouble.misses} of ${c.trouble.attempts} in this spot. Take a second look.</span>
-    <button class="btn small" data-end>End</button></div>` : `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
+    <button class="btn small" data-end>End</button></div>` : `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · ${drill.d.list ? `<b data-left>${listLeft().length}</b> left · ` : ''}Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
     <button class="btn small" data-end>End</button></div>`;
   let h = top + `
   <div class="card spot" data-spot="${esc(c.key)}">
@@ -979,6 +998,7 @@ function undoAnswer() {
   const i = lib.history.lastIndexOf(c.histEntry); if (i >= 0) lib.history.splice(i, 1);
   drill.n--; if (c.correct) drill.correct--;
   drill.results.pop();
+  if (drill.d.list && c.prevStreak !== undefined) drill.streak[listKey({ set: c.setId, slot: c.key, hand: c.hand })] = c.prevStreak;
   c.answered = false; delete c.chosen; delete c.correct; delete c.graduated; delete c.histEntry;
   save(); renderPlay(); toast('Answer removed — choose again');
 }
@@ -993,6 +1013,7 @@ function answer(a) {
   if (drill.d.grade !== 'off') e.roll = c.roll;
   lib.history.push(e); if (lib.history.length > 25000) lib.history.splice(0, lib.history.length - 25000);
   c.histEntry = e;
+  if (drill.d.list) { const k = listKey({ set: c.setId, slot: c.key, hand: c.hand }); c.prevStreak = drill.streak[k] || 0; drill.streak[k] = c.correct ? c.prevStreak + 1 : 0; }
   if (!c.correct && lib.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* not supported */ } }
   if (c.trouble) { const after = troubleOf(c.setId, c.key, c.hand); c.graduated = !!(after && !after.flagged && after.cleared); }
   save(); renderPlay();
@@ -1006,10 +1027,14 @@ function mixLine(r) {
 function renderDone() {
   const r = drill.results; const wrong = r.filter(x => !x.correct);
   const allClear = drill.allCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All trouble spots in this selection are cleared.</b></div>`
-    : drill.allMissesCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All misses in this spot are cleared.</b></div>` : '';
+    : drill.allMissesCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All misses in this spot are cleared.</b></div>`
+    : drill.allListCleared ? `<div class="card" data-all-cleared style="text-align:center"><b>All ${drill.d.list.items.length} cleared — each answered right 3 times in a row.</b></div>` : '';
+  const mistakeItems = [...new Map(wrong.map(x => { const it = { set: x.setId, slot: x.key, hand: x.hand }; return [listKey(it), it]; })).values()];
   $('#v-drill').innerHTML = `<div class="done-screen">` + allClear + `<div class="card" style="text-align:center"><h2>Session complete</h2>
     <div style="font-size:34px;font-weight:800">${drill.correct}/${drill.n}</div><div class="muted">${drill.n ? Math.round((drill.correct / drill.n) * 100) : 0}% · ${GRADE[drill.d.grade]}</div>${mixLine(r)}</div>
-    ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div></div>` : ''}
+    ${wrong.length ? `<div class="card"><h3>Mistakes</h3><div class="list">${wrong.map(x => `<div class="item">${handCardsHTML(x.cards, 'mini')}<b>${x.hand}</b><span class="grow muted">${esc(P.prettyKey(x.key))}</span><span>${ACT_NAME[x.chosen]}</span></div>`).join('')}</div>
+      <button class="btn primary block" style="margin-top:10px" data-drill-mistakes>Drill these mistakes (${mistakeItems.length})</button>
+      <div class="muted" style="margin-top:6px">Each stays in until you get it right 3 times in a row.</div></div>` : ''}
     <div class="row"><button class="btn primary grow" data-again>Same drill again</button><button class="btn grow" data-setup>Change setup</button></div></div>`;
 }
 
@@ -1021,6 +1046,8 @@ $('#v-drill').addEventListener('click', e => {
   if (d.next !== undefined) return nextSpot();
   if (d.end !== undefined) { drill.phase = drill.n ? 'done' : 'setup'; return renderDrill(); }
   if (d.start !== undefined) return startDrill();
+  if (d.drillMistakes !== undefined) { const w = drill.results.filter(x => !x.correct).map(x => ({ set: x.setId, slot: x.key, hand: x.hand })); return startListDrill(w, 'mistakes'); }
+  if (d.again !== undefined && drill.d && drill.d.list) return startListDrill(drill.d.list.items, drill.d.list.kind);
   if (d.again !== undefined) return drill.d && drill.d.spot ? startSpotDrill(drill.d.spot.setId, drill.d.spot.key, drill.d.spot.kind) : drill.d && drill.d.troubleOnly ? startTroubleDrill(drill.d.troubleSets) : startDrill();
   if (d.setup !== undefined) { drill = { phase: 'setup' }; return renderDrill(); }
   if (b.classList.contains('na')) {
@@ -1199,6 +1226,7 @@ function statsScope() {
   if (statsSet !== 'all') return [statsSet];
   return lib.settings.groupView === 'all' ? 'all' : visibleSets().map(x => x.id);
 }
+let acrossItems = []; // Stats: the hand-in-spot items behind "Missed across spots" (for Drill these hands)
 const foldOpen = { cleared: false, across: false }; // Stats: both lists start folded; remembered while the app is open
 function troubleCardHTML() {
   const sets = statsScope();
@@ -1207,6 +1235,7 @@ function troubleCardHTML() {
   const spots = {};
   for (const x of troubleAll().values()) if (x.misses && setById(x.set) && (sets === 'all' || sets.includes(x.set))) (spots[x.hand] ||= new Set()).add(x.set + '#' + x.slot);
   const across = Object.entries(spots).filter(([, v]) => v.size >= 3).sort((a, b) => b[1].size - a[1].size);
+  acrossItems = across.flatMap(([h, v]) => [...v].map(k => { const i = k.indexOf('#'); return { set: k.slice(0, i), slot: k.slice(i + 1), hand: h }; }));
   const row = (x, grey) => `<div class="item${grey ? ' cleared' : ''}" data-trouble-row="${esc(x.hand)}"><b style="min-width:38px">${esc(x.hand)}</b><span class="grow">${esc(setName(x.set))} · ${esc(P.prettyKey(x.slot))}</span><span class="muted">${grey ? 'cleared' : `missed ${x.misses} of ${x.attempts}`}</span></div>`;
   return `<div class="card" data-trouble-card><h2>Trouble Spots</h2>
     <p class="muted">Hands you keep missing in a particular spot. In Practice they're flagged before you act; 3 right in a row clears one.</p>
@@ -1214,8 +1243,11 @@ function troubleCardHTML() {
     ${cleared.length ? `<details class="fold" data-fold="cleared"${foldOpen.cleared ? ' open' : ''}><summary>Cleared (${cleared.length})</summary>
       <div class="list">${cleared.slice().sort((a, b) => (b.clearedAt || 0) - (a.clearedAt || 0)).map(x => row(x, true)).join('')}</div></details>` : ''}
     ${across.length ? `<details class="fold" data-fold="across"${foldOpen.across ? ' open' : ''}><summary>Missed across spots (${across.length})</summary>
-      <div class="list">${across.map(([h, v]) => `<div class="item"><b style="min-width:38px">${esc(h)}</b><span class="grow muted">missed in ${v.size} different spots</span></div>`).join('')}</div></details>` : ''}
+      <div class="list">${across.map(([h, v]) => `<div class="item"><b style="min-width:38px">${esc(h)}</b><span class="grow muted">missed in ${v.size} different spots</span></div>`).join('')}</div>
+      <button class="btn block" style="margin-top:8px" data-across-drill>Drill these hands</button>
+      <div class="muted" style="margin-top:6px">Deals each hand in every spot you've missed it; each stays in until you get it right 3 times in a row.</div></details>` : ''}
     <button class="btn primary block" style="margin-top:10px" data-trouble-drill${active.length ? '' : ' disabled'}>Drill trouble spots only${active.length ? ` (${active.length})` : ''}</button>
+    ${active.length ? '' : `<p class="muted" data-trouble-why style="margin-top:6px">Greyed out because nothing is flagged right now. A hand gets flagged in a spot when you miss it there 2 times in a row, or 3+ times and at least half the time. Getting it right 3 times in a row clears it.</p>`}
   </div>`;
 }
 let trendSpot = null; // null = all spots, else 'setId#slotKey'
@@ -1279,7 +1311,7 @@ function renderStats() {
       <div id="trend" class="trend"></div><div id="trendTip" class="trend-tip"></div></div>
     ${troubleCardHTML()}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
-        <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div><b style="color:var(--bad)">${s.miss}</b><span class="muted">/${s.n}</span></div>
+        <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div class="leak-pct" data-leak-pct title="${s.n - s.miss} of ${s.n} right"><b style="color:${(s.n - s.miss) / s.n < ok / tot ? 'var(--bad)' : 'var(--text)'}">${Math.round(100 * (s.n - s.miss) / s.n)}%</b><span class="muted">correct · ${s.n} hand${s.n > 1 ? 's' : ''}</span></div>
         <button class="btn small primary" data-leak-drill="${esc(s.set)}#${esc(s.slot)}">Drill spot</button>
         <button class="btn small" data-leak-misses="${esc(s.set)}#${esc(s.slot)}"${Object.keys(missesIn(s.set, s.slot)).length ? '' : ' disabled'}>Drill my misses</button></div></div>`).join('')}</div>` : '<p class="muted">No mistakes logged yet.</p>'}</div>
     <div class="card"><h2>By scenario</h2>${table(byScen, SCEN.map(s => s.id), k => SCEN_NAME[k])}</div>
@@ -1295,6 +1327,7 @@ function renderStats() {
 $('#v-stats').addEventListener('click', e => {
   const tc = e.target.closest('[data-trend]');
   if (tc) { trendSpot = tc.dataset.trend || null; return renderStats(); }
+  if (e.target.closest('[data-across-drill]')) return startListDrill(acrossItems, 'across');
   const dr = e.target.closest('[data-leak-drill],[data-leak-misses]');
   if (dr) {
     const [sid, key] = (dr.dataset.leakDrill || dr.dataset.leakMisses).split('#');
