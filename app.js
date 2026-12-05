@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 23; // keep in step with sw.js VERSION (pfd-v23)
+const APP_BUILD = 24; // keep in step with sw.js VERSION (pfd-v24)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
