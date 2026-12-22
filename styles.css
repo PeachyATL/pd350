@@ -314,3 +314,6 @@ details.fold[open] > summary::after{content:" ▾"}
 .errtype .et-share b{font-size:18px;color:var(--text)}
 .et-rate{margin:2px 0 6px}
 .et-foot{margin-top:10px;font-size:12px;line-height:1.5}
+/* Build 34: Drill setup — Sets fold into one line */
+.sets-fold>summary{display:flex;align-items:baseline;gap:6px}
+.sets-fold>summary .muted{font-weight:400;font-size:13px}
