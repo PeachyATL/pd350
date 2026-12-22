@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 35; // keep in step with sw.js VERSION (pfd-v35)
+const APP_BUILD = 36; // keep in step with sw.js VERSION (pfd-v36)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -852,7 +852,9 @@ function troubleList(sets) {
     .sort((a, b) => (b.flagged - a.flagged) || (b.misses - a.misses) || (b.last - a.last));
 }
 /* Open misses in one spot (set + slot): hand -> times missed. Like Trouble Spot clearing, a hand drops out once it
-   has been answered right 3 times in a row since its last miss; a new miss brings it back with its full count. */
+   has been answered right 3 times in a row since its last miss (5 times if missed 5+ times, build 36); a new miss brings it back with its full count. */
+/* Build 36 (agreed): hands missed more need more right in a row to clear — 1–4 misses: 3 in a row; 5+ misses: 5 in a row. */
+const missClear = misses => (misses >= 5 ? 5 : 3);
 function missesIn(setId, key) {
   const st = {};
   for (const e of lib.history) {
@@ -861,7 +863,7 @@ function missesIn(setId, key) {
     if (e.correct) x.streak++; else { x.miss++; x.streak = 0; }
   }
   const m = {};
-  for (const [h, x] of Object.entries(st)) if (x.miss && x.streak < 3) m[h] = x.miss;
+  for (const [h, x] of Object.entries(st)) if (x.miss && x.streak < missClear(x.miss)) m[h] = x.miss;
   return m;
 }
 const SPOT_LEN = 20;
@@ -899,7 +901,7 @@ function startListDrill(items, kind) {
 const listLeft = () => drill.d.list.items.filter(x => (drill.streak[listKey(x)] || 0) < LIST_CLEAR);
 /* What kind of session an answer came from: std (normal drill), spot / misses (spot drills), trouble, mistakes, across. */
 const pctRight = (ok, n) => (n ? Math.round((100 * ok) / n) : 0);
-const trainingMode = d => (d.list ? d.list.kind : d.spot ? d.spot.kind : d.troubleOnly ? 'trouble' : 'std');
+const trainingMode = d => (d.ctx ? 'pattern' : d.list ? d.list.kind : d.spot ? d.spot.kind : d.troubleOnly ? 'trouble' : 'std');
 function startDrill() {
   const d = clone(lib.settings.drill);
   const pool = poolFor(d).filter(x => x.playable); if (!pool.length) return;
@@ -958,6 +960,13 @@ function nextSpot() {
     const choices = items.length > 1 && drill.cur ? items.filter(x => !(x.set === drill.cur.setId && x.slot === drill.cur.key && x.hand === drill.cur.hand)) : items;
     const pick = choices[Math.floor(Math.random() * choices.length)];
     it = { setId: pick.set, key: pick.slot }; hand = HAND[pick.hand];
+  } else if (drill.d.ctx) {
+    const m = drill.d.ctx.miss;
+    if (m.length && Math.random() < 0.5) {
+      let r = Math.random() * m.reduce((a, x) => a + x.n, 0), pick = m[0];
+      for (const x of m) { if ((r -= x.n) < 0) { pick = x; break; } }
+      it = { setId: pick.set, key: pick.slot }; hand = HAND[pick.hand];
+    } else { it = pool[Math.floor(Math.random() * pool.length)]; hand = P.dealHand(setById(it.setId).slots[it.key], Math.random, 'border'); }
   } else if (drill.d.deal === 'real') {
     if (!drill.queue.length) fillQueue(+drill.d.length || 100);
     const q = drill.queue.shift(); it = q.it; hand = q.hand; dealt = q.a;
@@ -1037,7 +1046,7 @@ function renderPlay() {
   const top = warn ? `<div class="progress trouble" data-trouble role="alert"><span>⚠ <b>Trouble Spot</b> — ${pctRight(c.trouble.attempts - c.trouble.misses, c.trouble.attempts)}% correct on this one in this spot (${c.trouble.attempts} hands). Take a second look.</span>
     <button class="btn small" data-end>End</button></div>` : `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · ${drill.d.list ? `<b data-left>${listLeft().length}</b> left · ` : ''}Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
     <button class="btn small" data-end>End</button></div>`;
-  let h = top + `
+  let h = top + (drill.d.ctx ? `<div class="muted ctx-label" data-ctx-label>Drilling: ${esc(drill.d.ctx.label)}</div>` : '') + `
   <div class="card spot" data-spot="${esc(c.key)}">
     <div class="meta"${warn ? ' hidden' : ''}><span class="tag stack">${p.stack}bb</span><span class="tag">${SCEN_NAME[p.scen]}</span>${drill.d.sets.length > 1 ? `<span class="tag">${esc(setName(c.setId))}</span>` : ''}</div>
     ${tableHTML(p, sc)}
@@ -1173,6 +1182,7 @@ $('#v-drill').addEventListener('click', e => {
   if (d.end !== undefined) { drill.phase = drill.n ? 'done' : 'setup'; return renderDrill(); }
   if (d.start !== undefined) return startDrill();
   if (d.drillMistakes !== undefined) { const w = drill.results.filter(x => !x.correct).map(x => ({ set: x.setId, slot: x.key, hand: x.hand })); return startListDrill(w, 'mistakes'); }
+  if (d.again !== undefined && drill.d && drill.d.ctx) return startContextDrill(drill.d.ctx.key, drill.d.ctx.type, drill.d.ctx.label);
   if (d.again !== undefined && drill.d && drill.d.list) return startListDrill(drill.d.list.items, drill.d.list.kind);
   if (d.again !== undefined) return drill.d && drill.d.spot ? startSpotDrill(drill.d.spot.setId, drill.d.spot.key, drill.d.spot.kind) : drill.d && drill.d.troubleOnly ? startTroubleDrill(drill.d.troubleSets) : startDrill();
   if (d.setup !== undefined) { drill = { phase: 'setup' }; return renderDrill(); }
@@ -1390,14 +1400,86 @@ function slotActs(setId, key, slot) { // the action buttons this spot shows (as 
   const acts = P.buildScript(key, slot).facingAllIn && !hasAggro ? [1, 0] : [3, 2, 1, 0];
   slotActsCache.set(k, acts); return acts;
 }
+let classCache = new WeakMap(); // per Stats render (ranges can change between renders)
 function classifyAnswer(e) {
+  if (classCache.has(e)) return classCache.get(e);
+  const r = classifyRaw(e); classCache.set(e, r); return r;
+}
+function classifyRaw(e) {
   const set = setById(e.set), slot = set && set.slots[e.slot];
   if (!slot && !e.u) return null;
   const u = e.u || mix(slot, e.hand), est = !e.u, a = ACTS.indexOf(e.action);
   const acts = slot ? slotActs(e.set, e.slot, slot) : [3, 2, 1, 0];
   const err = e.correct ? null : e.help ? 'HELP' : e.err || P.errorType(u, a, e.mode || 'off', e.roll);
-  const p = P.parseKey(e.slot);
-  return { u, est, err, opps: P.errorOpps(u, acts), ctx: `${p.hero} · ${SCEN_NAME[p.scen]} · ${P.stackBand(p.stack)}` };
+  const p = P.parseKey(e.slot), band = P.stackBand(p.stack);
+  return { u, est, err, opps: P.errorOpps(u, acts), ctx: `${p.hero} · ${SCEN_NAME[p.scen]} · ${band}`, typeKey: `${p.hero}|*|${p.scen}|${band}`, patKey: `${p.hero}|${p.vil}|${p.scen}|${band}` };
+}
+/* Context keys: hero|villain|scenario|stack band ('*' = any villain, '-' = none). */
+function ctxLabel(k) {
+  const [hero, vil, scen, band] = k.split('|');
+  return `${hero}${vil !== '*' && vil !== '-' ? ' vs ' + vil : ''} · ${SCEN_NAME[scen]} · ${band}`;
+}
+/* Independent answers count toward patterns: normal drills, tests and whole-spot drills, plus old answers (mode unknown).
+   Targeted re-drills of missed hands (misses, trouble, mistakes, across, pattern) don't. A shown answer is no decision. */
+const TARGETED = new Set(['misses', 'trouble', 'mistakes', 'across', 'pattern']);
+const sessOf = e => e.sid || 'day:' + new Date(e.t).toDateString(); // old answers: one day = one session (agreed, estimated)
+let patternsShown = [];
+function leakPatternsHTML(hist) {
+  const recs = [];
+  for (const e of hist) {
+    if (e.help) continue;
+    const c = classifyAnswer(e); if (!c) continue;
+    recs.push({ t: e.t, sess: sessOf(e), err: c.err, opps: c.opps, ctx: c.patKey, hand: e.hand, action: e.action, u: c.u, est: c.est || !e.sid, indep: !TARGETED.has(e.tm), key: e.set + '#' + e.slot });
+  }
+  const pats = patternsShown = P.leakPatterns(recs);
+  const pct = x => Math.round(100 * x) + '%';
+  const day = t => new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const STAGE = { confirmed: ['Confirmed', 'bad'], emerging: ['Emerging', 'warn'] };
+  const PAT_TOP = 6;
+  const rows = pats.map((x, i) => {
+    const [st, cls] = x.improving ? ['Improving', 'ok'] : STAGE[x.stage];
+    const lab = { fold: 'Fold', call: 'Call', raise: 'Raise', jam: 'Jam' };
+    const hands = x.hands.slice(0, 8).map(h => {
+      const chose = Object.entries(h.chose).sort((a, b) => b[1] - a[1]).map(([a]) => lab[a] || a).join(', ');
+      const right = [0, 1, 2, 3].filter(a => h.u[a] > 0).sort((a, b) => h.u[b] - h.u[a]).map(a => `<b style="color:var(--t-${ACTS[a]})">${lab[ACTS[a]]}</b>`).join(' or ');
+      return `<div class="item" data-pat-hand><b class="ph-hand">${h.hand}</b><span class="grow muted">${h.bad} of ${h.n} wrong</span><span class="mistake-acts">${chose} / ${right}</span></div>`;
+    }).join('');
+    return `<details class="fold pattern" data-pattern="${i}"${foldOpen['pat' + x.type + x.ctx] ? ' open' : ''}><summary><span class="pat-stage ${cls}" data-stage>${st}</span><span class="grow"><b>${P.ERR_NAME[x.type]}</b><br><span class="muted pat-ctx">${ctxLabel(x.ctx).split(' · ').map(v => `<span>${esc(v)}</span>`).join(' · ')}</span></span><span class="pat-pct"><b>${pct(x.right)}</b> right</span></summary>
+      <div class="pat-body">
+        <div data-pat-stats>${x.n} chances · ${x.k} mistakes · <b>${pct(x.right)} right</b></div>
+        <div class="muted" data-pat-recent>Last ${x.recentN}: <b style="color:var(--text)">${pct(x.recentRight)}</b> right · all-time ${pct(x.right)}${x.improving ? ` · <span style="color:var(--ok)">improving</span>${x.stage === 'confirmed' ? ' (was Confirmed)' : ' (was Emerging)'}` : ''}</div>
+        <div class="muted">Mistakes in ${x.sessions} session${x.sessions === 1 ? '' : 's'} · first ${day(x.first)} · last ${day(x.last)}${x.est ? ' · <i>estimated</i>' : ''}</div>
+        <div class="muted">Retention: not tested yet</div>
+        <div class="list" style="margin-top:4px">${hands}</div>
+        <button class="btn primary block" style="margin-top:8px" data-pattern-drill="${i}">Drill this</button>
+      </div></details>`;
+  });
+  const R = P.PATTERN_RULES;
+  return `<div class="card" data-leak-patterns><h2>Leak patterns</h2>
+    <p class="muted">Mistakes that repeat in one direction in one kind of spot. <b>Emerging</b>: ${R.emergingErr}+ mistakes in ${R.emergingOpp}+ chances. <b>Confirmed</b>: ${R.confErr}+ in ${R.confOpp}+ chances, in ${R.confSess}+ sessions. Only normal drills count, not re-drills of missed hands.</p>
+    ${pats.length ? `<div class="muted" data-pat-counts style="margin-bottom:4px">${['confirmed', 'emerging'].map(st => { const n = pats.filter(x => x.stage === st && !x.improving).length; return n ? `<b style="color:var(--text)">${n}</b> ${st}` : ''; }).filter(Boolean).concat(pats.some(x => x.improving) ? [`<b style="color:var(--text)">${pats.filter(x => x.improving).length}</b> improving`] : []).join(' · ')} — worst first</div>
+      ${rows.slice(0, PAT_TOP).join('')}${rows.length > PAT_TOP ? `<details class="fold" data-fold="patMore"${foldOpen.patMore ? ' open' : ''}><summary>Show all ${rows.length}</summary>${rows.slice(PAT_TOP).join('')}</details>` : ''}` : '<p class="muted">No patterns yet — keep drilling.</p>'}</div>`;
+}
+/* "Drill this" for a context (a pattern, or a Mistake types row): every range of that hero / villain / scenario / stack band
+   in the sets on show, 20 hands; half the deals are hands you missed there (weighted by misses), half the range + nearby folds. */
+function startContextDrill(ctxKey, errType, label) {
+  const [hero, vil, scen, band] = ctxKey.split('|');
+  const scope = statsScope(), sets = scope === 'all' ? visibleSets().map(x => x.id) : scope;
+  const pool = [];
+  for (const sid of sets) { const set = setById(sid); if (!set) continue;
+    for (const [k, slot] of Object.entries(set.slots)) { const p = P.parseKey(k);
+      if (p.hero === hero && (vil === '*' || p.vil === vil) && p.scen === scen && P.stackBand(p.stack) === band && HANDS.some(h => played(mix(slot, h.name)))) pool.push({ setId: sid, key: k, playable: true }); } }
+  if (!pool.length) { toast('No ranges for this spot in the sets on show'); return; }
+  const inPool = new Set(pool.map(x => x.setId + '#' + x.key)), w = {};
+  for (const e of lib.history) {
+    if (e.correct || e.help || !inPool.has(e.set + '#' + e.slot)) continue;
+    const c = classifyAnswer(e); if (!c || (errType && c.err !== errType)) continue;
+    const k = e.set + '#' + e.slot + '#' + e.hand; w[k] = (w[k] || 0) + 1;
+  }
+  const d = clone(lib.settings.drill); d.length = SPOT_LEN; d.sets = sets; d.deal = 'border';
+  d.ctx = { key: ctxKey, type: errType, label, miss: Object.entries(w).map(([k, n]) => { const [set, slot, hand] = k.split('#'); return { set, slot, hand, n }; }) };
+  drill = { phase: 'play', d, pool, n: 0, correct: 0, results: [], cur: null, queue: [], sid: uid() };
+  nextSpot(); showTab('drill');
 }
 function mistakeTypesHTML(hist) {
   const n = { OF: 0, OC: 0, EA: 0, IA: 0, RNG: 0, HELP: 0 }, opp = { OF: 0, OC: 0, EA: 0, IA: 0 }, ctx = { OF: {}, OC: {}, EA: {}, IA: {} };
@@ -1405,8 +1487,8 @@ function mistakeTypesHTML(hist) {
   for (const e of hist) {
     const c = classifyAnswer(e); if (!c) { unavailable++; continue; }
     classified++; if (c.est) est++;
-    if (!e.help) for (const t of ERR_ORDER) if (c.opps[t]) { const x = (ctx[t][c.ctx] ||= { n: 0, o: 0 }); x.o++; opp[t]++; } // a shown answer was no decision: not a chance either way
-    if (c.err) { wrong++; if (n[c.err] !== undefined) n[c.err]++; if (ctx[c.err]) (ctx[c.err][c.ctx] ||= { n: 0, o: 0 }).n++; }
+    if (!e.help) for (const t of ERR_ORDER) if (c.opps[t]) { const x = (ctx[t][c.ctx] ||= { n: 0, o: 0, key: c.typeKey }); x.o++; opp[t]++; } // a shown answer was no decision: not a chance either way
+    if (c.err) { wrong++; if (n[c.err] !== undefined) n[c.err]++; if (ctx[c.err]) (ctx[c.err][c.ctx] ||= { n: 0, o: 0, key: c.typeKey }).n++; }
   }
   const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
   const combined = lib.settings.groupView === 'all' && statsSet === 'all';
@@ -1414,7 +1496,7 @@ function mistakeTypesHTML(hist) {
     const top = Object.entries(ctx[t]).filter(([, x]) => x.n).sort((a, b) => b[1].n - a[1].n || b[1].n / b[1].o - a[1].n / a[1].o).slice(0, 6);
     return `<details class="fold errtype" data-errtype="${t}"${foldOpen['err' + t] ? ' open' : ''}><summary><span class="et-name">${P.ERR_NAME[t]}</span><span class="et-share"><b>${pct(n[t], wrong)}%</b> of mistakes</span></summary>
       <div class="muted et-rate" data-err-rate>${ERR_HINT[t]}: <b>${n[t]}</b> times in ${opp[t].toLocaleString()} chances — <b>${100 - pct(n[t], opp[t])}% right</b></div>
-      ${top.length ? `<div class="list">${top.map(([k, x]) => `<div class="item" data-err-ctx><span class="grow">${esc(k)}</span><span class="muted"><b style="color:var(--text)">${100 - pct(x.n, x.o)}%</b> right · ${x.o}</span></div>`).join('')}</div>` : '<p class="muted">None yet.</p>'}</details>`;
+      ${top.length ? `<div class="list">${top.map(([k, x]) => `<div class="item" data-err-ctx><span class="grow">${esc(k)}</span><span class="muted"><b style="color:var(--text)">${100 - pct(x.n, x.o)}%</b> right · ${x.o}</span><button class="btn small" data-ctx-drill="${t}#${esc(x.key)}">Drill</button></div>`).join('')}</div>` : '<p class="muted">None yet.</p>'}</details>`;
   }).join('');
   return `<div class="card" data-mistake-types><h2>Mistake types</h2>
     <p class="muted">Which way your mistakes go. Tap one to see where it happens (position · scenario · stack) and how often you get those hands right.${combined ? ' <b>Groups A + B combined.</b>' : ''}</p>
@@ -1433,7 +1515,7 @@ function foldStatsCards() {
     const sum = document.createElement('summary'); sum.appendChild(h.cloneNode(true)); det.appendChild(sum);
     while (h.nextSibling) det.appendChild(h.nextSibling);
     h.replaceWith(det);
-    det.addEventListener('toggle', () => { if (det.open) delete closed[key]; else closed[key] = true; save(); });
+    det.addEventListener('toggle', () => { if (det.open === !closed[key]) return; if (det.open) delete closed[key]; else closed[key] = true; save(); }); // setting .open at render also fires toggle: save only real changes
   });
 }
 let trendSpot = null; // null = all spots, else 'setId#slotKey'
@@ -1475,6 +1557,7 @@ function drawTrend(hist) {
   box.querySelectorAll('[data-wk]').forEach(c => c.addEventListener('click', () => { tip.innerHTML = say(pts[+c.dataset.wk]); }));
 }
 function renderStats() {
+  classCache = new WeakMap();
   const scope = statsScope();
   const hist = lib.history.filter(e => scope === 'all' || scope.includes(e.set));
   const group = fn => { const m = {}; for (const e of hist) { const k = fn(e); (m[k] ||= { n: 0, c: 0 }); m[k].n++; if (e.correct) m[k].c++; } return m; };
@@ -1496,6 +1579,7 @@ function renderStats() {
       <div class="chips" data-trend-chips>${[['', 'All spots'], ...trendSpots(hist).map(x => [x.k, P.prettyKey(x.slot)])].map(([v, l]) => `<button class="chip${(trendSpot || '') === v ? ' on' : ''}" data-trend="${esc(v)}">${esc(l)}</button>`).join('')}</div>
       <div id="trend" class="trend"></div><div id="trendTip" class="trend-tip"></div></div>
     ${troubleCardHTML()}
+    ${leakPatternsHTML(hist)}
     ${mistakeTypesHTML(hist)}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div class="leak-pct" data-leak-pct title="${s.n - s.miss} of ${s.n} right"><b style="color:${(s.n - s.miss) / s.n < ok / tot ? 'var(--bad)' : 'var(--text)'}">${Math.round(100 * (s.n - s.miss) / s.n)}%</b><span class="muted">correct · ${s.n} hand${s.n > 1 ? 's' : ''}</span></div>
@@ -1508,6 +1592,7 @@ function renderStats() {
   $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
   document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
   foldStatsCards();
+  document.querySelectorAll('#v-stats details[data-pattern]').forEach(d => d.addEventListener('toggle', () => { const x = patternsShown[+d.dataset.pattern]; if (x) foldOpen['pat' + x.type + x.ctx] = d.open; }));
   document.querySelectorAll('#v-stats details[data-errtype]').forEach(d => d.addEventListener('toggle', () => { foldOpen['err' + d.dataset.errtype] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
   drawTrend(hist);
@@ -1517,6 +1602,10 @@ $('#v-stats').addEventListener('click', e => {
   const tc = e.target.closest('[data-trend]');
   if (tc) { trendSpot = tc.dataset.trend || null; return renderStats(); }
   if (e.target.closest('[data-across-drill]')) return startListDrill(acrossItems, 'across');
+  const pd = e.target.closest('[data-pattern-drill]');
+  if (pd) { const x = patternsShown[+pd.dataset.patternDrill]; if (x) return startContextDrill(x.ctx, x.type, `${P.ERR_NAME[x.type]} · ${ctxLabel(x.ctx)}`); return; }
+  const cd = e.target.closest('[data-ctx-drill]');
+  if (cd) { const [t, k] = cd.dataset.ctxDrill.split('#'); return startContextDrill(k, t, `${P.ERR_NAME[t]} · ${ctxLabel(k)}`); }
   const dr = e.target.closest('[data-leak-drill],[data-leak-misses]');
   if (dr) {
     const [sid, key] = (dr.dataset.leakDrill || dr.dataset.leakMisses).split('#');
