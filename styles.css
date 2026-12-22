@@ -317,3 +317,10 @@ details.fold[open] > summary::after{content:" ▾"}
 /* Build 34: Drill setup — Sets fold into one line */
 .sets-fold>summary{display:flex;align-items:baseline;gap:6px}
 .sets-fold>summary .muted{font-weight:400;font-size:13px}
+/* Build 35: every Stats section folds on its title */
+.statfold>summary{list-style:none;display:flex;align-items:center;cursor:pointer}
+.statfold>summary::-webkit-details-marker{display:none}
+.statfold>summary h2{flex:1;margin:0}
+.statfold>summary::after{content:'▾';font-size:18px;color:var(--muted);margin-left:8px;transition:transform .15s}
+.statfold:not([open])>summary::after{transform:rotate(-90deg)}
+.statfold[open]>summary{margin-bottom:8px}

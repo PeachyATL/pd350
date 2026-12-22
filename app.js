@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 34; // keep in step with sw.js VERSION (pfd-v34)
+const APP_BUILD = 35; // keep in step with sw.js VERSION (pfd-v35)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1422,6 +1422,20 @@ function mistakeTypesHTML(hist) {
     <div class="muted et-foot" data-err-foot>${n.HELP ? `Answer shown: ${n.HELP} · ` : ''}${n.RNG ? `RNG execution: ${n.RNG} · ` : ''}Incorrect sizing: not available (no size choices)<br>
       ${est ? `${est.toLocaleString()} of ${classified.toLocaleString()} answers judged against today's ranges (estimated — saved before build 31)` : 'Every answer judged against the range as it was when you answered'}${unavailable ? ` · ${unavailable} from deleted ranges not counted` : ''}</div></div>`;
 }
+/* Build 35: every Stats section folds when its title is tapped. Open by default; what you fold stays folded
+   (remembered per section title, across visits and app restarts). */
+function foldStatsCards() {
+  const closed = (lib.settings.statsFolded ||= {});
+  document.querySelectorAll('#v-stats > .card').forEach(card => {
+    const h = card.querySelector(':scope > h2'); if (!h) return;
+    const key = h.textContent.replace(/\(.*$|—.*$/, '').trim();
+    const det = document.createElement('details'); det.className = 'statfold'; det.dataset.statfold = key; det.open = !closed[key];
+    const sum = document.createElement('summary'); sum.appendChild(h.cloneNode(true)); det.appendChild(sum);
+    while (h.nextSibling) det.appendChild(h.nextSibling);
+    h.replaceWith(det);
+    det.addEventListener('toggle', () => { if (det.open) delete closed[key]; else closed[key] = true; save(); });
+  });
+}
 let trendSpot = null; // null = all spots, else 'setId#slotKey'
 /* The 4 spots with the most hands (for the chart's spot chips). */
 function trendSpots(hist) {
@@ -1493,6 +1507,7 @@ function renderStats() {
     <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${e.help ? 'answer shown' : esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
   $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
   document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
+  foldStatsCards();
   document.querySelectorAll('#v-stats details[data-errtype]').forEach(d => d.addEventListener('toggle', () => { foldOpen['err' + d.dataset.errtype] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
   drawTrend(hist);
