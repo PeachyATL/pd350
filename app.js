@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 32; // keep in step with sw.js VERSION (pfd-v32)
+const APP_BUILD = 33; // keep in step with sw.js VERSION (pfd-v33)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1366,6 +1366,51 @@ function troubleCardHTML() {
     ${active.length ? '' : `<p class="muted" data-trouble-why style="margin-top:6px">Greyed out because nothing is flagged right now. A hand gets flagged in a spot when you miss it there 2 times in a row, or 3+ times and at least half the time. Getting it right 3 times in a row clears it.</p>`}
   </div>`;
 }
+/* ---------- Mistake types (build 33, Phase 2) ----------
+   Every answer is classified by the direction of the error, judged against the range it was graded with (saved since
+   build 31) or, for older answers, today's range (marked estimated). Answers from deleted ranges are unavailable.
+   Rates use opportunities: e.g. Overfolding = wrong folds ÷ hands where folding was wrong. */
+const ERR_ORDER = ['OF', 'OC', 'EA', 'IA'];
+const ERR_HINT = { OF: 'Folded when the range continues', OC: 'Called when the range folds', EA: 'More aggressive than the range', IA: 'Less aggressive than the range' };
+const slotActsCache = new Map();
+function slotActs(setId, key, slot) { // the action buttons this spot shows (as in renderPlay)
+  const k = setId + '#' + key; if (slotActsCache.has(k)) return slotActsCache.get(k);
+  const hasAggro = HANDS.some(h => { const x = mix(slot, h.name); return x[2] || x[3]; });
+  const acts = P.buildScript(key, slot).facingAllIn && !hasAggro ? [1, 0] : [3, 2, 1, 0];
+  slotActsCache.set(k, acts); return acts;
+}
+function classifyAnswer(e) {
+  const set = setById(e.set), slot = set && set.slots[e.slot];
+  if (!slot && !e.u) return null;
+  const u = e.u || mix(slot, e.hand), est = !e.u, a = ACTS.indexOf(e.action);
+  const acts = slot ? slotActs(e.set, e.slot, slot) : [3, 2, 1, 0];
+  const err = e.correct ? null : e.help ? 'HELP' : e.err || P.errorType(u, a, e.mode || 'off', e.roll);
+  const p = P.parseKey(e.slot);
+  return { u, est, err, opps: P.errorOpps(u, acts), ctx: `${p.hero} · ${SCEN_NAME[p.scen]} · ${P.stackBand(p.stack)}` };
+}
+function mistakeTypesHTML(hist) {
+  const n = { OF: 0, OC: 0, EA: 0, IA: 0, RNG: 0, HELP: 0 }, opp = { OF: 0, OC: 0, EA: 0, IA: 0 }, ctx = { OF: {}, OC: {}, EA: {}, IA: {} };
+  let est = 0, unavailable = 0, classified = 0, wrong = 0;
+  for (const e of hist) {
+    const c = classifyAnswer(e); if (!c) { unavailable++; continue; }
+    classified++; if (c.est) est++;
+    if (!e.help) for (const t of ERR_ORDER) if (c.opps[t]) { const x = (ctx[t][c.ctx] ||= { n: 0, o: 0 }); x.o++; opp[t]++; } // a shown answer was no decision: not a chance either way
+    if (c.err) { wrong++; if (n[c.err] !== undefined) n[c.err]++; if (ctx[c.err]) (ctx[c.err][c.ctx] ||= { n: 0, o: 0 }).n++; }
+  }
+  const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
+  const combined = lib.settings.groupView === 'all' && statsSet === 'all';
+  const rows = ERR_ORDER.map(t => {
+    const top = Object.entries(ctx[t]).filter(([, x]) => x.n).sort((a, b) => b[1].n - a[1].n || b[1].n / b[1].o - a[1].n / a[1].o).slice(0, 6);
+    return `<details class="fold errtype" data-errtype="${t}"${foldOpen['err' + t] ? ' open' : ''}><summary><span class="et-name">${P.ERR_NAME[t]}</span><span class="et-share"><b>${pct(n[t], wrong)}%</b> of mistakes</span></summary>
+      <div class="muted et-rate" data-err-rate>${ERR_HINT[t]}: <b>${n[t]}</b> times in ${opp[t].toLocaleString()} chances — <b>${100 - pct(n[t], opp[t])}% right</b></div>
+      ${top.length ? `<div class="list">${top.map(([k, x]) => `<div class="item" data-err-ctx><span class="grow">${esc(k)}</span><span class="muted"><b style="color:var(--text)">${100 - pct(x.n, x.o)}%</b> right · ${x.o}</span></div>`).join('')}</div>` : '<p class="muted">None yet.</p>'}</details>`;
+  }).join('');
+  return `<div class="card" data-mistake-types><h2>Mistake types</h2>
+    <p class="muted">Which way your mistakes go. Tap one to see where it happens (position · scenario · stack) and how often you get those hands right.${combined ? ' <b>Groups A + B combined.</b>' : ''}</p>
+    ${wrong ? rows : '<p class="muted">No mistakes logged yet.</p>'}
+    <div class="muted et-foot" data-err-foot>${n.HELP ? `Answer shown: ${n.HELP} · ` : ''}${n.RNG ? `RNG execution: ${n.RNG} · ` : ''}Incorrect sizing: not available (no size choices)<br>
+      ${est ? `${est.toLocaleString()} of ${classified.toLocaleString()} answers judged against today's ranges (estimated — saved before build 31)` : 'Every answer judged against the range as it was when you answered'}${unavailable ? ` · ${unavailable} from deleted ranges not counted` : ''}</div></div>`;
+}
 let trendSpot = null; // null = all spots, else 'setId#slotKey'
 /* The 4 spots with the most hands (for the chart's spot chips). */
 function trendSpots(hist) {
@@ -1426,6 +1471,7 @@ function renderStats() {
       <div class="chips" data-trend-chips>${[['', 'All spots'], ...trendSpots(hist).map(x => [x.k, P.prettyKey(x.slot)])].map(([v, l]) => `<button class="chip${(trendSpot || '') === v ? ' on' : ''}" data-trend="${esc(v)}">${esc(l)}</button>`).join('')}</div>
       <div id="trend" class="trend"></div><div id="trendTip" class="trend-tip"></div></div>
     ${troubleCardHTML()}
+    ${mistakeTypesHTML(hist)}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div class="leak-pct" data-leak-pct title="${s.n - s.miss} of ${s.n} right"><b style="color:${(s.n - s.miss) / s.n < ok / tot ? 'var(--bad)' : 'var(--text)'}">${Math.round(100 * (s.n - s.miss) / s.n)}%</b><span class="muted">correct · ${s.n} hand${s.n > 1 ? 's' : ''}</span></div>
         <button class="btn small primary" data-leak-drill="${esc(s.set)}#${esc(s.slot)}">Drill spot</button>
@@ -1436,6 +1482,7 @@ function renderStats() {
     <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${e.help ? 'answer shown' : esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
   $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
   document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
+  document.querySelectorAll('#v-stats details[data-errtype]').forEach(d => d.addEventListener('toggle', () => { foldOpen['err' + d.dataset.errtype] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
   drawTrend(hist);
   const tb = $('[data-trouble-drill]'); if (tb) tb.onclick = () => startTroubleDrill(statsScope());

@@ -420,6 +420,26 @@
     return a === 0 ? 'OF' : 'IA';
   }
 
+  /* Which error types were POSSIBLE on a hand (build 33), given the actions on the buttons: the opportunity-based
+     denominators for error rates. Overfolding: fold was wrong. Overcalling: call was wrong and fold allowed.
+     Excessive aggression: a raise/jam was wrong with something less aggressive allowed. Insufficient aggression:
+     call/raise was wrong with something more aggressive allowed. */
+  function errorOpps(u, acts) {
+    const allowed = [0, 1, 2, 3].filter(i => u[i] > 0), o = { OF: false, OC: false, EA: false, IA: false };
+    for (const a of acts) {
+      if (u[a] > 0) continue;
+      const lower = allowed.some(i => i < a), higher = allowed.some(i => i > a);
+      if (a === 0) o.OF = true;
+      if (a === 1 && lower) o.OC = true;
+      if (a >= 2 && lower) o.EA = true;
+      if ((a === 1 || a === 2) && higher) o.IA = true;
+    }
+    return o;
+  }
+  /* Stack bands for comparing spots (agreed with the user): ≤10 · 12–17 · 20–30 · 40–60 · 80–100. */
+  const STACK_BANDS = [[0, 10, '≤10bb'], [11, 17, '12–17bb'], [18, 30, '20–30bb'], [31, 60, '40–60bb'], [61, 1000, '80–100bb']];
+  const stackBand = st => (STACK_BANDS.find(([lo, hi]) => st >= lo && st <= hi) || STACK_BANDS[STACK_BANDS.length - 1])[2];
+
   const round1 = x => Math.round(x * 10) / 10;
   function openSize(pos, S) { if (pos === 'SB') return S <= 25 ? 2.5 : 3; return S <= 15 ? 2 : S <= 25 ? 2.1 : S <= 40 ? 2.2 : 2.5; }
   /* Builds the action sequence before hero acts. Returns { steps, pot, toCall, contrib, facingAllIn, lastAggressor }. */
@@ -471,7 +491,7 @@
     RANKS, ACTS, UNITS, STACKS, POS, SCEN, SCEN_NAME, FILL_ORDER, HANDS, HAND, FOLD, mix, isFold, played, w, fmtW,
     villainsFor, callersFor, heroesFor, slotKey, parseKey, validKey, prettyKey, sortKeys, totals,
     parseWeight, expandSpec, parseImportText, applyActionLists, actionListText, slotToText, anomalies,
-    serialize, deserialize, setStack, sortSets, setGroup, defaultGroup, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, errorType, ERR_NAME, buildScript,
+    serialize, deserialize, setStack, sortSets, setGroup, defaultGroup, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, errorType, ERR_NAME, errorOpps, STACK_BANDS, stackBand, buildScript,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PFD; else root.PFD = PFD;
 })(typeof window !== 'undefined' ? window : globalThis);
