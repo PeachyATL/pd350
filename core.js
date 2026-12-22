@@ -238,11 +238,11 @@
     const out = new Map();
     for (const e of history) {
       const u = getMix(e.set, e.slot, e.hand); const a = ACTS.indexOf(e.action);
-      if (!u || a < 0) continue;
+      if (!u || (a < 0 && !e.help)) continue; // e.help: the answer was shown (build 32) — counts as a miss
       const k = troubleKey(e.set, e.slot, e.hand);
       let st = out.get(k);
       if (!st) out.set(k, st = { set: e.set, slot: e.slot, hand: e.hand, attempts: 0, misses: 0, streak: 0, missStreak: 0, flagged: false, everFlagged: false, cleared: false, clearedAt: null, last: 0 });
-      const miss = u[a] === 0;
+      const miss = !!e.help || u[a] === 0;
       st.attempts++; st.last = e.t;
       if (miss) {
         st.misses++; st.streak = 0; st.missStreak++;

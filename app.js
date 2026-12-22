@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 31; // keep in step with sw.js VERSION (pfd-v31)
+const APP_BUILD = 32; // keep in step with sw.js VERSION (pfd-v32)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1021,6 +1021,7 @@ function renderPlay() {
   if (sc.facingAllIn && !hasAggro) { acts = [1, 0]; lab[1] = 'Call (all-in)'; }
   if (p.scen === 'vs_5bet' && sc.facingAllIn) lab[1] = 'Call (all-in)';
   const total = +drill.d.length;
+  const canHold = !c.answered && drill.d.mode === 'practice';
   const warn = c.trouble && warningsOn(drill.d);
   const top = warn ? `<div class="progress trouble" data-trouble role="alert"><span>⚠ <b>Trouble Spot</b> — ${pctRight(c.trouble.attempts - c.trouble.misses, c.trouble.attempts)}% correct on this one in this spot (${c.trouble.attempts} hands). Take a second look.</span>
     <button class="btn small" data-end>End</button></div>` : `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · ${drill.d.list ? `<b data-left>${listLeft().length}</b> left · ` : ''}Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
@@ -1031,8 +1032,8 @@ function renderPlay() {
     ${tableHTML(p, sc)}
     <div class="history" data-history>${historyText(sc)}</div>
     <div class="muted">Effective stacks ${p.stack}bb · BB ante 1bb</div>
-    <div class="cards">${c.cards.map(([rk, s]) => cardHTML(rk + s)).join('')}</div>
-    <div class="muted">You: <b style="color:var(--text)" data-hand>${c.hand}</b> on the ${p.hero}</div>
+    <div class="cards"${canHold ? ' data-hold' : ''}>${c.cards.map(([rk, s]) => cardHTML(rk + s)).join('')}</div>
+    <div class="muted">You: <b style="color:var(--text)" data-hand>${c.hand}</b> on the ${p.hero}${canHold ? ' <span class="hold-hint" data-hold-hint>· hold cards for the answer</span>' : ''}</div>
     ${mode !== 'off' ? `<div class="roll" data-roll>RNG ${c.roll}</div>` : ''}
     <div class="actions${acts.length === 2 ? ' two' : ''}">${acts.map(a => `<button data-ans="${a}" style="background:${HEX[a]};color:${INK[a]}"${c.answered ? ' disabled' : ''} class="${c.answered && c.chosen === a ? 'picked' : ''}">${lab[a]}</button>`).join('')}</div>
   </div>`;
@@ -1047,7 +1048,7 @@ function renderPlay() {
       why = `Roll <b>${c.roll}</b> → needed <b>${lab[need.a]}</b> (${need.lo}–${need.hi}).<br><span class="muted">Bands: ${bands.map(b => `${lab[b.a]} ${b.lo}–${b.hi}`).join(' · ')}</span>`;
     }
     h += `<div class="card" id="fb">
-      <div class="result ${c.correct ? 'ok' : 'bad'}" data-result="${c.correct ? 'correct' : 'wrong'}">${c.correct ? '✓ Correct' : '✗ Wrong'} <span class="muted" style="font-size:14px;font-weight:400">— you chose ${lab[c.chosen]}</span></div>
+      <div class="result ${c.correct ? 'ok' : 'bad'}" data-result="${c.helped ? 'shown' : c.correct ? 'correct' : 'wrong'}">${c.helped ? '👁 Answer shown' : c.correct ? '✓ Correct' : '✗ Wrong'} <span class="muted" style="font-size:14px;font-weight:400">— ${c.helped ? 'counts as a miss' : 'you chose ' + lab[c.chosen]}</span></div>
       <div data-why class="why">${handCardsHTML(c.cards.map(([rk, s]) => rk + s), 'mini')}<span><b>${c.hand}</b>: ${why}</span></div>
       <div style="margin:6px 0">${freqBarHTML(u, p.scen, c.chosen)}</div>
       <div class="muted" style="margin:8px 0 4px">Full chart for this spot:</div>
@@ -1059,14 +1060,15 @@ function renderPlay() {
   if (c.answered) {
     const right = playedActsFor(u, mode, c.roll, lab);
     h += `<div class="resbar ${c.correct ? 'ok' : 'bad'}" data-resbar="${c.correct ? 'correct' : 'wrong'}" role="status">
-      <div class="grow"><b>${c.correct ? '✓ Correct' : '✗ Wrong'}<span class="you"> — you chose ${lab[c.chosen]}</span></b>
+      <div class="grow"><b>${c.helped ? '👁 Answer shown' : c.correct ? '✓ Correct' : '✗ Wrong'}<span class="you"> — ${c.helped ? 'miss' : 'you chose ' + lab[c.chosen]}</span></b>
         <div class="hbrow"><span class="hn">${c.hand}</span>${freqBarHTML(u, p.scen, c.chosen)}</div>
         ${c.graduated && warningsOn(drill.d) ? '<div class="grad" data-graduated>⚑ Trouble Spot cleared — 3 in a row.</div>' : ''}
         ${mode !== 'off' ? `<small>${right}</small>` : ''}
-        <button class="undo-link" data-undo>↶ Misclick — undo this answer</button></div>
+        ${c.helped ? '' : '<button class="undo-link" data-undo>↶ Misclick — undo this answer</button>'}</div>
       <button data-next>${+drill.d.length && drill.n >= +drill.d.length ? 'Finish' : 'Next →'}</button></div>`;
   }
   $('#v-drill').innerHTML = h;
+  const hold = $('#v-drill [data-hold]'); if (hold) holdToReveal(hold);
   document.body.classList.toggle('has-resbar', !!c.answered); // page stays where it is: no forced scroll
 }
 /* short summary for the result bar */
@@ -1085,25 +1087,39 @@ function undoAnswer() {
   c.answered = false; delete c.chosen; delete c.correct; delete c.graduated; delete c.histEntry;
   save(); renderPlay(); toast('Answer removed — choose again');
 }
+/* a = -1: you held the cards to see the answer (Practice only). It counts as a miss: scored wrong, in Mistakes, resets a
+   trouble spot's 3-in-a-row, and is saved with help: true (no error type, since you chose nothing). */
 function answer(a) {
   const c = drill.cur; if (!c || c.answered) return;
+  const help = a === -1; if (help && drill.d.mode !== 'practice') return;
   const u = mix(setById(c.setId).slots[c.key], c.hand);
-  c.answered = true; c.chosen = a; c.correct = P.grade(u, a, drill.d.grade, c.roll);
+  c.answered = true; c.chosen = a; c.helped = help; c.correct = help ? false : P.grade(u, a, drill.d.grade, c.roll);
   drill.n++; if (c.correct) drill.correct++;
   const cards = c.cards.map(([rk, s]) => rk + s);
-  drill.results.push({ key: c.key, setId: c.setId, hand: c.hand, cards, chosen: a, correct: c.correct, dealt: c.dealt, grade: drill.d.grade, roll: c.roll });
-  const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: ACTS[a], correct: c.correct, mode: drill.d.grade };
+  drill.results.push({ key: c.key, setId: c.setId, hand: c.hand, cards, chosen: a, help, correct: c.correct, dealt: c.dealt, grade: drill.d.grade, roll: c.roll });
+  const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: help ? 'help' : ACTS[a], correct: c.correct, mode: drill.d.grade };
+  if (help) e.help = true;
   if (drill.d.grade !== 'off') e.roll = c.roll;
   // build 31: context kept with every answer (older answers lack these; reports treat them as unavailable, never as 0)
   const set = setById(c.setId);
   e.sid = drill.sid; e.tm = trainingMode(drill.d); e.pm = drill.d.mode; e.g = P.setGroup(set); e.u = u.slice(0, 4);
-  if (!c.correct) e.err = P.errorType(u, a, drill.d.grade, c.roll);
+  if (!c.correct && !help) e.err = P.errorType(u, a, drill.d.grade, c.roll);
   lib.history.push(e); if (lib.history.length > HIST_CAP()) lib.history.splice(0, lib.history.length - HIST_CAP());
   c.histEntry = e;
   if (drill.d.list) { const k = listKey({ set: c.setId, slot: c.key, hand: c.hand }); c.prevStreak = drill.streak[k] || 0; drill.streak[k] = c.correct ? c.prevStreak + 1 : 0; }
-  if (!c.correct && lib.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* not supported */ } }
+  if (!c.correct && !help && lib.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* not supported */ } }
   if (c.trouble) { const after = troubleOf(c.setId, c.key, c.hand); c.graduated = !!(after && !after.flagged && after.cleared); }
   save(); renderPlay();
+}
+/* Press and hold the cards for half a second to see the answer (Practice). Moving the finger, lifting early or scrolling cancels. */
+const HOLD_MS = 500;
+function holdToReveal(el) {
+  let timer = null, x0 = 0, y0 = 0;
+  const stop = () => { clearTimeout(timer); timer = null; el.classList.remove('holding'); };
+  el.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; el.classList.add('holding'); timer = setTimeout(() => { stop(); answer(-1); }, HOLD_MS); });
+  el.addEventListener('pointermove', e => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 12) stop(); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => el.addEventListener(t, stop));
+  el.addEventListener('contextmenu', e => e.preventDefault()); // no long-press menu on Android
 }
 /* Real-frequency sessions: show the hand mix that was dealt (by the action pool each hand was dealt from). */
 function mixLine(r) {
@@ -1121,7 +1137,7 @@ function mistakeActsHTML(x) {
     if (!x.grade || x.grade === 'off') right = [0, 1, 2, 3].filter(a => u[a] > 0).sort((a, b) => u[b] - u[a]);
     else { const b = P.rngBands(u, x.grade).find(b => x.roll >= b.lo && x.roll <= b.hi); if (b) right = [b.a]; }
   }
-  return `<span class="mistake-acts" data-mistake-acts><span data-chose>${lab[x.chosen]}</span>${right.length ? ` / ${right.map(a => `<b data-should="${ACTS[a]}" style="color:var(--t-${ACTS[a]})">${lab[a]}</b>`).join(' or ')}` : ''}</span>`;
+  return `<span class="mistake-acts" data-mistake-acts><span data-chose>${x.help ? 'Answer shown' : lab[x.chosen]}</span>${right.length ? ` / ${right.map(a => `<b data-should="${ACTS[a]}" style="color:var(--t-${ACTS[a]})">${lab[a]}</b>`).join(' or ')}` : ''}</span>`;
 }
 function renderDone() {
   const r = drill.results; const wrong = r.filter(x => !x.correct);
@@ -1417,7 +1433,7 @@ function renderStats() {
     <div class="card"><h2>By scenario</h2>${table(byScen, SCEN.map(s => s.id), k => SCEN_NAME[k])}</div>
     <div class="card"><h2>By stack</h2>${table(byStack, STACKS.map(String), k => k + 'bb')}</div>
     <div class="card"><h2>By hero position</h2>${table(byPos, POS, k => k)}</div>
-    <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
+    <div class="card"><h2>Drill log</h2><div class="muted">Latest 40 of ${tot}</div>${hist.slice(-40).reverse().map(e => `<div class="logrow"><span>${new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>${Array.isArray(e.cards) && e.cards.length === 2 && e.cards.every(validCard) ? handCardsHTML(e.cards, 'mini') : ''}<span class="grow">${esc(setName(e.set))} · ${esc(P.prettyKey(e.slot))} · <b>${esc(e.hand)}</b> ${e.help ? 'answer shown' : esc(e.action)}${e.roll ? ' @' + e.roll : ''} · ${GRADE[e.mode] || e.mode}</span><b style="color:${e.correct ? 'var(--ok)' : 'var(--bad)'}">${e.correct ? '✓' : '✗'}</b></div>`).join('')}</div>`;
   $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
   document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
