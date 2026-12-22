@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 30; // keep in step with sw.js VERSION (pfd-v30)
+const APP_BUILD = 31; // keep in step with sw.js VERSION (pfd-v31)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -30,8 +30,8 @@ const DEAL = { real: 'Real frequencies', border: 'Range + nearby folds', range: 
 
 function freshLib() {
   const id = uid();
-  return { sets: [{ id, name: 'My Ranges', created: Date.now(), slots: {} }], history: [],
-    settings: { activeSetId: id, theme: 'auto', drill: { ...DEFAULT_DRILL, sets: [id] } } };
+  return { sets: [{ id, name: 'My Ranges', group: 'B', created: Date.now(), slots: {} }], history: [],
+    settings: { activeSetId: id, theme: 'auto', groupView: 'B', drill: { ...DEFAULT_DRILL, sets: [id] } } }; // build 31: new installs default to Group B
 }
 /* Drill setup: Stack and Scenario are multi-select lists ([] = Any). Older settings held one value or 'any'. */
 const asList = v => (v === 'any' || v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
@@ -53,28 +53,108 @@ function normalizeSettings(l) {
   if (!['practice', 'test'].includes(st.drill.mode)) st.drill.mode = 'practice';
   if (typeof st.trouble !== 'boolean') st.trouble = true; // Trouble Spot warnings: default ON
   if (typeof st.vibrate !== 'boolean') st.vibrate = true; // vibrate on a wrong answer: default ON
-  if (!['A', 'B', 'all'].includes(st.groupView)) st.groupView = 'all'; // set-group toggle (Sets tab + Drill setup), remembered
+  if (!['A', 'B', 'all'].includes(st.groupView)) st.groupView = 'all'; // set-group toggle (Sets tab + Drill setup), remembered (new installs start on B: freshLib)
+}
+/* ---------- drill history store (build 31) ----------
+   Ranges and settings stay in localStorage. Drill history lives in IndexedDB, which has far more room (localStorage holds
+   ~5.2M characters and history alone would fill it). lib.history stays an ordinary in-memory array; save() works out
+   what changed since the last write (answers added, an answer undone, history replaced or trimmed) and writes only that.
+   Safety: answers not yet confirmed written to IndexedDB also ride along in localStorage ("histTail") and are merged
+   back on the next start; an old-format history in localStorage is only removed after IndexedDB has it all. */
+const HDB = 'preflopDrill-history', HST = 'h';
+let hdb = null;            // the open database; null = IndexedDB unavailable, history stays in localStorage as before
+let persisted = [];        // [{ e, k }]: entries confirmed in IndexedDB, in order (e is the same object as in lib.history)
+let lsHasHistory = false;  // localStorage still holds the full history (until IndexedDB confirms it has everything)
+let histLocked = false;    // stored history is in IndexedDB but it could not be opened: never overwrite it
+let histChain = Promise.resolve();
+const HIST_CAP = () => (hdb ? 100000 : 25000);
+const histSig = e => [e.t, e.set, e.slot, e.hand, e.action].join('|');
+function idbOpen() {
+  return new Promise(res => {
+    try {
+      const r = indexedDB.open(HDB, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(HST, { autoIncrement: true });
+      r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+function idbReadAll() {
+  return new Promise((res, rej) => {
+    const tx = hdb.transaction(HST), st = tx.objectStore(HST), v = st.getAll(), k = st.getAllKeys();
+    tx.oncomplete = () => res(v.result.map((e, i) => ({ e, k: k.result[i] }))); tx.onerror = () => rej(tx.error);
+  });
+}
+/* Unconfirmed tail: lib.history entries after the part known to be in IndexedDB. */
+function histDiff() {
+  const h = lib.history; let off = 0;
+  if (persisted.length && (!h.length || persisted[0].e !== h[0])) { off = persisted.findIndex(p => p.e === h[0]); if (off < 0) off = persisted.length; }
+  let i = 0; while (off + i < persisted.length && i < h.length && persisted[off + i].e === h[i]) i++;
+  return { off, i };
+}
+function syncHistory() {
+  histChain = histChain.then(() => new Promise((res, rej) => {
+    const h = lib.history, { off, i } = histDiff();
+    const drop = persisted.slice(0, off).concat(persisted.slice(off + i)), keep = persisted.slice(off, off + i);
+    if (!drop.length && i === h.length) return res(false);
+    const tx = hdb.transaction(HST, 'readwrite'), st = tx.objectStore(HST), added = [];
+    if (drop.length && drop.length === persisted.length) st.clear(); else for (const p of drop) st.delete(p.k);
+    for (const e of h.slice(i)) { const r = st.add(e); r.onsuccess = () => added.push({ e, k: r.result }); }
+    tx.oncomplete = () => { persisted = keep.concat(added); res(true); };
+    tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('write aborted'));
+  })).catch(e => { toast('⚠️ Could not save drill history: ' + (e && e.message)); });
+  return histChain;
 }
 function save() {
-  try { localStorage.setItem(STORE, JSON.stringify(P.serialize(lib))); }
+  const data = P.serialize(lib);
+  if (hdb || histLocked) {
+    data.historyIn = 'idb';
+    if (!lsHasHistory) { data.histTail = lib.history.slice(histDiff().i); delete data.history; }
+  }
+  try { localStorage.setItem(STORE, JSON.stringify(data)); }
   catch (e) { toast('⚠️ Could not save: ' + e.message); }
+  if (hdb) syncHistory();
 }
-function load() {
+async function load() {
   try {
     const raw = localStorage.getItem(STORE);
     if (raw) {
-      const r = P.deserialize(JSON.parse(raw), uid);
+      const data = JSON.parse(raw);
+      let tailMerged = false;
+      if (data && data.historyIn === 'idb') {
+        if (hdb) {
+          const rows = await idbReadAll(); persisted = rows;
+          const hist = rows.map(x => x.e), have = new Set(hist.map(histSig));
+          for (const e of Array.isArray(data.histTail) ? data.histTail : []) if (!have.has(histSig(e))) { hist.push(e); tailMerged = true; }
+          data.history = hist;
+        } else { histLocked = true; data.history = Array.isArray(data.histTail) ? data.histTail : []; migrationNote = '⚠️ Drill history could not be opened — restart the app'; }
+      } else if (hdb && Array.isArray(data.history)) lsHasHistory = true; // old format: move it across, then drop it here
+      const r = P.deserialize(data, uid);
       if (r.errors && r.errors.length) console.warn('Stored data issues:', r.errors);
       if (r.sets && r.sets.length) {
         lib = { sets: r.sets, history: r.history, settings: r.settings }; normalizeSettings(lib);
         const a = migrate(lib), b = migrateEP1(lib); // rename first, then EP1 (uses the new names)
         const g = r.sets.some(x => !x.groupFromFile); // sets that just got their default group: store it once, so it never shifts
-        if (a || b || g) save();
+        if (lsHasHistory) await moveHistoryToIdb(); // saves when done
+        else if (a || b || g || tailMerged) save();
         return;
       }
     }
   } catch (e) { console.error(e); }
   lib = freshLib(); lib.settings.migrations = ['rename-2026-12', 'ep1-2026-12'];
+  if (hdb) { persisted = []; await idbClearAll(); } // no saved library: any history left in IndexedDB is stale
+}
+/* One-time move of an old-format history (inside localStorage) into IndexedDB. localStorage keeps its full copy until
+   IndexedDB holds exactly the same answers; only then is it removed there. If anything fails, it simply tries again next start. */
+async function moveHistoryToIdb() {
+  persisted = []; await idbClearAll();
+  await syncHistory();
+  let ok = persisted.length === lib.history.length && persisted.every((p, i) => p.e === lib.history[i]);
+  if (ok) { const rows = await idbReadAll().catch(() => []); ok = rows.length === lib.history.length; }
+  if (ok) lsHasHistory = false;
+  save();
+}
+function idbClearAll() {
+  return new Promise(res => { const tx = hdb.transaction(HST, 'readwrite'); tx.objectStore(HST).clear(); tx.oncomplete = () => res(); tx.onerror = () => res(); });
 }
 /* One-time migration (build 13): rename the user's LPP sets to the app's seat names.
    Matches current names (case/spacing-insensitive), runs once (flag in settings), never touches ids, slots or history. */
@@ -785,13 +865,13 @@ function startSpotDrill(setId, key, kind) {
     if (!Object.keys(missesIn(setId, key)).length) { toast('No open misses in this spot'); return; }
     d.deal = 'misses';
   } else if (!HANDS.some(h => played(mix(slot, h.name)))) { toast('This range folds everything — nothing to deal'); return; }
-  drill = { phase: 'play', d, pool: [{ setId, key, playable: true }], n: 0, correct: 0, results: [], cur: null, queue: [] };
+  drill = { phase: 'play', d, pool: [{ setId, key, playable: true }], n: 0, correct: 0, results: [], cur: null, queue: [], sid: uid() };
   nextSpot(); showTab('drill');
 }
 function startTroubleDrill(sets) {
   const d = clone(lib.settings.drill); d.troubleOnly = true; d.troubleSets = sets; d.deal = 'trouble';
   if (!troubleList(sets).some(x => x.flagged)) { toast('No trouble spots to drill'); return; }
-  drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [] };
+  drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [], sid: uid() };
   nextSpot(); showTab('drill'); // deal first, then show
 }
 /* List drills: a fixed list of hand-in-spot items (this session's mistakes, or hands missed across spots).
@@ -803,14 +883,17 @@ function startListDrill(items, kind) {
   items = items.filter(x => { const s = setById(x.set); if (!s || !s.slots[x.slot] || !HAND[x.hand] || seen.has(listKey(x))) return false; seen.add(listKey(x)); return true; });
   if (!items.length) { toast('Nothing to drill'); return; }
   const d = clone(lib.settings.drill); d.length = 0; d.deal = 'list'; d.list = { kind, items }; d.sets = [...new Set(items.map(x => x.set))];
-  drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [], streak: {} };
+  drill = { phase: 'play', d, pool: [], n: 0, correct: 0, results: [], cur: null, queue: [], sid: uid(), streak: {} };
   nextSpot(); showTab('drill');
 }
 const listLeft = () => drill.d.list.items.filter(x => (drill.streak[listKey(x)] || 0) < LIST_CLEAR);
+/* What kind of session an answer came from: std (normal drill), spot / misses (spot drills), trouble, mistakes, across. */
+const pctRight = (ok, n) => (n ? Math.round((100 * ok) / n) : 0);
+const trainingMode = d => (d.list ? d.list.kind : d.spot ? d.spot.kind : d.troubleOnly ? 'trouble' : 'std');
 function startDrill() {
   const d = clone(lib.settings.drill);
   const pool = poolFor(d).filter(x => x.playable); if (!pool.length) return;
-  drill = { phase: 'play', d, pool, n: 0, correct: 0, results: [], cur: null, queue: [] };
+  drill = { phase: 'play', d, pool, n: 0, correct: 0, results: [], cur: null, queue: [], sid: uid() };
   nextSpot();
 }
 /* Real frequencies: build the next block of deals. Slots are spread at random; within each slot the
@@ -939,7 +1022,7 @@ function renderPlay() {
   if (p.scen === 'vs_5bet' && sc.facingAllIn) lab[1] = 'Call (all-in)';
   const total = +drill.d.length;
   const warn = c.trouble && warningsOn(drill.d);
-  const top = warn ? `<div class="progress trouble" data-trouble role="alert"><span>⚠ <b>Trouble Spot</b> — you've missed this one ${c.trouble.misses} of ${c.trouble.attempts} in this spot. Take a second look.</span>
+  const top = warn ? `<div class="progress trouble" data-trouble role="alert"><span>⚠ <b>Trouble Spot</b> — ${pctRight(c.trouble.attempts - c.trouble.misses, c.trouble.attempts)}% correct on this one in this spot (${c.trouble.attempts} hands). Take a second look.</span>
     <button class="btn small" data-end>End</button></div>` : `<div class="progress"><span>Hand <b>${drill.n + (c.answered ? 0 : 1)}${total ? '/' + total : ''}</b> · ${drill.d.list ? `<b data-left>${listLeft().length}</b> left · ` : ''}Score <b data-score>${drill.correct}/${drill.n}</b>${drill.n ? ` (${Math.round((drill.correct / drill.n) * 100)}%)` : ''}</span>
     <button class="btn small" data-end>End</button></div>`;
   let h = top + `
@@ -1011,7 +1094,11 @@ function answer(a) {
   drill.results.push({ key: c.key, setId: c.setId, hand: c.hand, cards, chosen: a, correct: c.correct, dealt: c.dealt, grade: drill.d.grade, roll: c.roll });
   const e = { t: Date.now(), set: c.setId, slot: c.key, hand: c.hand, cards, action: ACTS[a], correct: c.correct, mode: drill.d.grade };
   if (drill.d.grade !== 'off') e.roll = c.roll;
-  lib.history.push(e); if (lib.history.length > 25000) lib.history.splice(0, lib.history.length - 25000);
+  // build 31: context kept with every answer (older answers lack these; reports treat them as unavailable, never as 0)
+  const set = setById(c.setId);
+  e.sid = drill.sid; e.tm = trainingMode(drill.d); e.pm = drill.d.mode; e.g = P.setGroup(set); e.u = u.slice(0, 4);
+  if (!c.correct) e.err = P.errorType(u, a, drill.d.grade, c.roll);
+  lib.history.push(e); if (lib.history.length > HIST_CAP()) lib.history.splice(0, lib.history.length - HIST_CAP());
   c.histEntry = e;
   if (drill.d.list) { const k = listKey({ set: c.setId, slot: c.key, hand: c.hand }); c.prevStreak = drill.streak[k] || 0; drill.streak[k] = c.correct ? c.prevStreak + 1 : 0; }
   if (!c.correct && lib.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(120); } catch (err) { /* not supported */ } }
@@ -1248,7 +1335,7 @@ function troubleCardHTML() {
   for (const x of troubleAll().values()) if (x.misses && setById(x.set) && (sets === 'all' || sets.includes(x.set))) (spots[x.hand] ||= new Set()).add(x.set + '#' + x.slot);
   const across = Object.entries(spots).filter(([, v]) => v.size >= 3).sort((a, b) => b[1].size - a[1].size);
   acrossItems = across.flatMap(([h, v]) => [...v].map(k => { const i = k.indexOf('#'); return { set: k.slice(0, i), slot: k.slice(i + 1), hand: h }; }));
-  const row = (x, grey) => `<div class="item${grey ? ' cleared' : ''}" data-trouble-row="${esc(x.hand)}"><b style="min-width:38px">${esc(x.hand)}</b><span class="grow">${esc(setName(x.set))} · ${esc(P.prettyKey(x.slot))}</span><span class="muted">${grey ? 'cleared' : `missed ${x.misses} of ${x.attempts}`}</span></div>`;
+  const row = (x, grey) => `<div class="item${grey ? ' cleared' : ''}" data-trouble-row="${esc(x.hand)}"><b style="min-width:38px">${esc(x.hand)}</b><span class="grow">${esc(setName(x.set))} · ${esc(P.prettyKey(x.slot))}</span><span class="muted">${grey ? 'cleared' : `${pctRight(x.attempts - x.misses, x.attempts)}% correct · ${x.attempts} hand${x.attempts === 1 ? '' : 's'}`}</span></div>`;
   return `<div class="card" data-trouble-card><h2>Trouble Spots</h2>
     <p class="muted">Hands you keep missing in a particular spot. In Practice they're flagged before you act; 3 right in a row clears one.</p>
     ${active.length ? `<div class="list">${active.map(x => row(x, false)).join('')}</div>` : '<p class="muted">No trouble spots right now.</p>'}
@@ -1528,8 +1615,12 @@ $('#v-more').addEventListener('click', async e => {
 });
 
 // ---------- boot ----------
-load(); applyTheme(); render();
-if (migrationNote) toast(migrationNote);
-setupUpdates();
+const booted = (async () => {
+  hdb = await idbOpen();
+  if (hdb && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // ask the browser not to evict it
+  await load(); applyTheme(); render();
+  if (migrationNote) toast(migrationNote);
+  setupUpdates();
+})();
 window.__tableHTML = (p, sc) => tableHTML(p, sc);
-window.__app = { get lib() { return lib; }, save, render, cardHTML, dealSpot: (setId, key, hand) => { if (drill.phase !== 'play') return; dealSpot({ setId, key }, HAND[hand]); }, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };
+window.__app = { get lib() { return lib; }, booted, flushHistory: () => histChain, get historyInIdb() { return !!hdb && !lsHasHistory; }, idbCount: async () => (hdb ? (await idbReadAll()).length : -1), save, render, cardHTML, dealSpot: (setId, key, hand) => { if (drill.phase !== 'play') return; dealSpot({ setId, key }, HAND[hand]); }, APP_BUILD, latestBuild, get swReg() { return swReg; }, get updateWaiting() { return updateWaiting; }, get drill() { return drill; } };

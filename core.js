@@ -402,6 +402,24 @@
     return !!b && b.a === a;
   }
 
+  /* Error type of a wrong answer (build 31). Actions rank fold < call < raise < jam. The choice is compared with what the
+     range allows: below everything allowed = too passive (Fold → Overfolding, otherwise Insufficient aggression); above
+     everything allowed = too aggressive (Call → Overcalling, otherwise Excessive aggression); in between (e.g. Raise when only
+     Fold or Jam is allowed) it is judged against the most frequent allowed action (a tie counts the less aggressive one).
+     With RNG grading, picking an action that IS in the mix but not the one the roll called for is 'RNG' (execution), kept apart.
+     Returns null for a correct answer. Incorrect sizing does not exist here: the app has no size choices (placeholder only). */
+  const ERR_NAME = { OF: 'Overfolding', OC: 'Overcalling', EA: 'Excessive aggression', IA: 'Insufficient aggression', RNG: 'RNG execution', SZ: 'Incorrect sizing' };
+  function errorType(u, a, mode, roll) {
+    if (grade(u, a, mode, roll)) return null;
+    if (u[a] > 0) return 'RNG';
+    const allowed = [0, 1, 2, 3].filter(i => u[i] > 0); if (!allowed.length) return null;
+    const lower = allowed.some(i => i < a), higher = allowed.some(i => i > a);
+    let tooAggro = lower && !higher;
+    if (lower && higher) { const top = allowed.reduce((b, i) => (u[i] > u[b] ? i : b)); tooAggro = top < a; }
+    if (tooAggro) return a === 1 ? 'OC' : 'EA';
+    return a === 0 ? 'OF' : 'IA';
+  }
+
   const round1 = x => Math.round(x * 10) / 10;
   function openSize(pos, S) { if (pos === 'SB') return S <= 25 ? 2.5 : 3; return S <= 15 ? 2 : S <= 25 ? 2.1 : S <= 40 ? 2.2 : 2.5; }
   /* Builds the action sequence before hero acts. Returns { steps, pot, toCall, contrib, facingAllIn, lastAggressor }. */
@@ -453,7 +471,7 @@
     RANKS, ACTS, UNITS, STACKS, POS, SCEN, SCEN_NAME, FILL_ORDER, HANDS, HAND, FOLD, mix, isFold, played, w, fmtW,
     villainsFor, callersFor, heroesFor, slotKey, parseKey, validKey, prettyKey, sortKeys, totals,
     parseWeight, expandSpec, parseImportText, applyActionLists, actionListText, slotToText, anomalies,
-    serialize, deserialize, setStack, sortSets, setGroup, defaultGroup, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, buildScript,
+    serialize, deserialize, setStack, sortSets, setGroup, defaultGroup, troubleKey, troubleMap, dealWeights, dealHand, stratifiedDeals, edgeHands, rngBands, grade, errorType, ERR_NAME, buildScript,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PFD; else root.PFD = PFD;
 })(typeof window !== 'undefined' ? window : globalThis);
