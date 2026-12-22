@@ -1326,7 +1326,7 @@ function statsScope() {
   return lib.settings.groupView === 'all' ? 'all' : visibleSets().map(x => x.id);
 }
 let acrossItems = []; // Stats: the hand-in-spot items behind "Missed across spots" (for Drill these hands)
-const foldOpen = { cleared: false, across: false }; // Stats: both lists start folded; remembered while the app is open
+const foldOpen = { active: false, cleared: false, across: false }; // Stats: all three lists start folded; remembered while the app is open
 function troubleCardHTML() {
   const sets = statsScope();
   const list = troubleList(sets), active = list.filter(x => x.flagged), cleared = list.filter(x => !x.flagged);
@@ -1338,7 +1338,8 @@ function troubleCardHTML() {
   const row = (x, grey) => `<div class="item${grey ? ' cleared' : ''}" data-trouble-row="${esc(x.hand)}"><b style="min-width:38px">${esc(x.hand)}</b><span class="grow">${esc(setName(x.set))} · ${esc(P.prettyKey(x.slot))}</span><span class="muted">${grey ? 'cleared' : `${pctRight(x.attempts - x.misses, x.attempts)}% correct · ${x.attempts} hand${x.attempts === 1 ? '' : 's'}`}</span></div>`;
   return `<div class="card" data-trouble-card><h2>Trouble Spots</h2>
     <p class="muted">Hands you keep missing in a particular spot. In Practice they're flagged before you act; 3 right in a row clears one.</p>
-    ${active.length ? `<div class="list">${active.map(x => row(x, false)).join('')}</div>` : '<p class="muted">No trouble spots right now.</p>'}
+    ${active.length ? `<details class="fold" data-fold="active"${foldOpen.active ? ' open' : ''}><summary>Active (${active.length})</summary>
+      <div class="list">${active.map(x => row(x, false)).join('')}</div></details>` : '<p class="muted">No trouble spots right now.</p>'}
     ${cleared.length ? `<details class="fold" data-fold="cleared"${foldOpen.cleared ? ' open' : ''}><summary>Cleared (${cleared.length})</summary>
       <div class="list">${cleared.slice().sort((a, b) => (b.clearedAt || 0) - (a.clearedAt || 0)).map(x => row(x, true)).join('')}</div></details>` : ''}
     ${across.length ? `<details class="fold" data-fold="across"${foldOpen.across ? ' open' : ''}><summary>Missed across spots (${across.length})</summary>
