@@ -241,13 +241,13 @@
       if (!u || (a < 0 && !e.help)) continue; // e.help: the answer was shown (build 32) — counts as a miss
       const k = troubleKey(e.set, e.slot, e.hand);
       let st = out.get(k);
-      if (!st) out.set(k, st = { set: e.set, slot: e.slot, hand: e.hand, attempts: 0, misses: 0, streak: 0, missStreak: 0, flagged: false, everFlagged: false, cleared: false, clearedAt: null, last: 0 });
+      if (!st) out.set(k, st = { set: e.set, slot: e.slot, hand: e.hand, attempts: 0, misses: 0, streak: 0, missStreak: 0, flagged: false, everFlagged: false, cleared: false, clearedAt: null, last: 0, reopens: 0, firstMiss: null });
       const miss = !!e.help || u[a] === 0;
       st.attempts++; st.last = e.t;
       if (miss) {
-        st.misses++; st.streak = 0; st.missStreak++;
+        st.misses++; st.streak = 0; st.missStreak++; if (st.firstMiss === null) st.firstMiss = e.t;
         const bad = st.misses >= 3 && st.attempts >= 4 && st.misses / st.attempts >= 0.5;
-        if (!st.flagged && (bad || st.missStreak >= 2)) { st.flagged = true; st.everFlagged = true; st.cleared = false; }
+        if (!st.flagged && (bad || st.missStreak >= 2)) { if (st.cleared) st.reopens++; st.flagged = true; st.everFlagged = true; st.cleared = false; } // build 37: a cleared spot flagged again = reopened
       } else {
         st.streak++; st.missStreak = 0;
         if (st.flagged && st.streak >= 3) { st.flagged = false; st.cleared = true; st.clearedAt = e.t; }

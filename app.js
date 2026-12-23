@@ -12,7 +12,7 @@ const LABELS = {
   vs_5bet: ['Fold', 'Call', 'Raise', 'Jam'], squeeze: ['Fold', 'Call', 'Squeeze', 'Jam'],
 };
 const GRADE = { off: 'RNG Off', low: 'RNG Low', high: 'RNG High' };
-const APP_BUILD = 36; // keep in step with sw.js VERSION (pfd-v36)
+const APP_BUILD = 37; // keep in step with sw.js VERSION (pfd-v37)
 const ACT_NAME = ['Fold', 'Call', 'Raise', 'Jam'];
 
 // ---------- helpers ----------
@@ -1362,16 +1362,78 @@ function statsScope() {
   if (statsSet !== 'all') return [statsSet];
   return lib.settings.groupView === 'all' ? 'all' : visibleSets().map(x => x.id);
 }
-let acrossItems = []; // Stats: the hand-in-spot items behind "Missed across spots" (for Drill these hands)
+let acrossItems = []; // Stats: the unresolved hand-in-spot items in Hand-level analysis (for "Drill these spots")
+let handItems = {}; // hand -> its items, for a hand's own "Drill these spots"
+const handFilter = { pos: '', band: '', scen: '', err: '' }; // Hand-level analysis filters (while the app is open)
+/* ---------- Hand-level analysis (build 37, Phase 4; spec §9) ----------
+   Replaces "Missed across spots". Secondary to Leak patterns: it never calls a hand a leak. Each hand opens to the spots
+   behind its mistakes (chose / correct, mistake type, status). Ranked by % right with the number of times the hand came up
+   taken into account (smoothed), not by total misses. Status per spot: Active / Reopened / Cleared (Trouble Spots), or
+   Open / Fixed (missed, then 3 right in a row). */
+function spotStatus(tm, set, slot, hand) {
+  const x = tm.get(P.troubleKey(set, slot, hand));
+  if (!x) return 'Open';
+  if (x.flagged) return x.reopens ? 'Reopened' : 'Active';
+  if (x.everFlagged) return 'Cleared';
+  return x.streak >= 3 ? 'Fixed' : 'Open';
+}
+const UNRESOLVED = new Set(['Active', 'Reopened', 'Open']);
+function handLevelHTML(hist) {
+  const f = handFilter, H = {};
+  const okCtx = p => (!f.pos || p.hero === f.pos) && (!f.band || P.stackBand(p.stack) === f.band) && (!f.scen || p.scen === f.scen);
+  for (const e of hist) {
+    if (e.help) continue;
+    const p = P.parseKey(e.slot); if (!okCtx(p)) continue;
+    const c = classifyAnswer(e); if (!c) continue;
+    if (f.err && !c.opps[f.err]) continue; // with a mistake type picked: only hands where that mistake was possible
+    const bad = !e.correct && (!f.err || c.err === f.err);
+    const h = (H[e.hand] ||= { hand: e.hand, n: 0, bad: 0, spots: {} }); h.n++;
+    if (!bad) { const sp = h.spots[e.set + '#' + e.slot]; if (sp) sp.n++; continue; }
+    h.bad++;
+    const sp = (h.spots[e.set + '#' + e.slot] ||= { set: e.set, slot: e.slot, n: 0, bad: 0, chose: {}, err: {}, u: c.u }); sp.n++; sp.bad++;
+    sp.chose[e.action] = (sp.chose[e.action] || 0) + 1; if (c.err) sp.err[c.err] = (sp.err[c.err] || 0) + 1; sp.u = c.u;
+  }
+  const hands = Object.values(H).filter(h => h.bad >= 2)
+    .sort((a, b) => (a.n - a.bad + 1) / (a.n + 2) - (b.n - b.bad + 1) / (b.n + 2) || b.bad - a.bad); // smoothed % right: few hands can't top the list by luck
+  const lab = { fold: 'Fold', call: 'Call', raise: 'Raise', jam: 'Jam' }, tm = troubleAll(), TOP = 15;
+  acrossItems = []; handItems = {};
+  const rows = hands.map((h, hi) => {
+    const spots = Object.values(h.spots).filter(sp => sp.bad).map(sp => ({ ...sp, status: spotStatus(tm, sp.set, sp.slot, h.hand) }))
+      .sort((a, b) => UNRESOLVED.has(b.status) - UNRESOLVED.has(a.status) || b.bad - a.bad);
+    const open = spots.filter(sp => UNRESOLVED.has(sp.status));
+    const items = (open.length ? open : spots).map(sp => ({ set: sp.set, slot: sp.slot, hand: h.hand }));
+    handItems[h.hand] = items; if (hi < TOP) acrossItems.push(...open.map(sp => ({ set: sp.set, slot: sp.slot, hand: h.hand })));
+    const scen = new Set(spots.map(sp => P.parseKey(sp.slot).scen)).size;
+    return `<details class="fold handrow" data-hand="${esc(h.hand)}"${foldOpen['hand' + h.hand] ? ' open' : ''}><summary><b class="ph-hand">${esc(h.hand)}</b><span class="grow muted">${spots.length} spot${spots.length === 1 ? '' : 's'} · ${scen} scenario${scen === 1 ? '' : 's'} · ${h.bad} mistakes${open.length ? ` · <span data-open-count style="color:var(--bad)">${open.length} open</span>` : ''}</span><span class="pat-pct"><b>${pctRight(h.n - h.bad, h.n)}%</b> right · ${h.n}</span></summary>
+      <div class="list">${spots.map(sp => {
+        const chose = Object.entries(sp.chose).sort((a, b) => b[1] - a[1]).map(([a]) => lab[a] || a).join(', ');
+        const right = [0, 1, 2, 3].filter(a => sp.u[a] > 0).sort((a, b) => sp.u[b] - sp.u[a]).map(a => `<b style="color:var(--t-${ACTS[a]})">${lab[ACTS[a]]}</b>`).join(' or ');
+        const et = Object.entries(sp.err).sort((a, b) => b[1] - a[1])[0];
+        return `<div class="item hl-spot" data-hand-spot="${esc(sp.status)}"><div class="grow"><div>${esc(P.prettyKey(sp.slot))}${setById(sp.set) && (lib.settings.groupView === 'all' || statsSet === 'all') ? ` <span class="muted">· ${esc(setName(sp.set))}</span>` : ''}</div>
+          <div class="muted">${et ? P.ERR_NAME[et[0]] : 'Answer shown'} · ${sp.bad} of ${sp.n} wrong · <span class="mistake-acts">${chose} / ${right}</span></div></div><span class="hl-status st-${sp.status.toLowerCase()}">${sp.status}</span></div>`;
+      }).join('')}</div>
+      <button class="btn small block" style="margin-top:6px" data-hand-drill="${esc(h.hand)}">Drill these spots (${items.length})</button></details>`;
+  });
+  const sel = (id, cur, opts) => `<select data-hf="${id}">${opts.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const filters = `<div class="hl-filters">
+    ${sel('pos', f.pos, [['', 'Any position'], ...POS.map(x => [x, x])])}
+    ${sel('band', f.band, [['', 'Any stack'], ...P.STACK_BANDS.map(b => [b[2], b[2]])])}
+    ${sel('scen', f.scen, [['', 'Any scenario'], ...SCEN.map(x => [x.id, x.name])])}
+    ${sel('err', f.err, [['', 'Any mistake type'], ...ERR_ORDER.map(t => [t, P.ERR_NAME[t]])])}</div>`;
+  const filtered = f.pos || f.band || f.scen || f.err;
+  return `<div class="card" data-hand-level><h2>Hand-level analysis</h2>
+    <p class="muted">Hands you've missed 2+ times, lowest % right first (hands you've seen only a few times count less). Each opens to the spots behind it. A hand alone isn't a leak — see Leak patterns.</p>
+    ${filters}
+    ${hands.length ? `<details class="fold" data-fold="across"${foldOpen.across ? ' open' : ''}><summary>Hands (${hands.length})${filtered ? ' · filtered' : ''}</summary>
+      ${rows.slice(0, TOP).join('')}${rows.length > TOP ? `<details class="fold" data-fold="handMore"${foldOpen.handMore ? ' open' : ''}><summary>Show all ${rows.length}</summary>${rows.slice(TOP).join('')}</details>` : ''}</details>
+      <button class="btn block" style="margin-top:8px" data-across-drill${acrossItems.length ? '' : ' disabled'}>Drill these spots (${acrossItems.length} open)</button>
+      <div class="muted" style="margin-top:6px">Deals the open spots of the ${Math.min(TOP, hands.length) === hands.length ? '' : 'top ' + TOP + ' '}hands listed${filtered ? ' (with your filters)' : ''}; each stays in until you get it right 3 times in a row.</div>`
+      : `<p class="muted">No hand missed 2+ times${filtered ? ' with these filters' : ''}.</p>`}</div>`;
+}
 const foldOpen = { active: false, cleared: false, across: false }; // Stats: all three lists start folded; remembered while the app is open
 function troubleCardHTML() {
   const sets = statsScope();
   const list = troubleList(sets), active = list.filter(x => x.flagged), cleared = list.filter(x => !x.flagged);
-  // softer cross-spot note: hands missed in 3+ different spots (Leaks page only)
-  const spots = {};
-  for (const x of troubleAll().values()) if (x.misses && setById(x.set) && (sets === 'all' || sets.includes(x.set))) (spots[x.hand] ||= new Set()).add(x.set + '#' + x.slot);
-  const across = Object.entries(spots).filter(([, v]) => v.size >= 3).sort((a, b) => b[1].size - a[1].size);
-  acrossItems = across.flatMap(([h, v]) => [...v].map(k => { const i = k.indexOf('#'); return { set: k.slice(0, i), slot: k.slice(i + 1), hand: h }; }));
   const row = (x, grey) => `<div class="item${grey ? ' cleared' : ''}" data-trouble-row="${esc(x.hand)}"><b style="min-width:38px">${esc(x.hand)}</b><span class="grow">${esc(setName(x.set))} · ${esc(P.prettyKey(x.slot))}</span><span class="muted">${grey ? 'cleared' : `${pctRight(x.attempts - x.misses, x.attempts)}% correct · ${x.attempts} hand${x.attempts === 1 ? '' : 's'}`}</span></div>`;
   return `<div class="card" data-trouble-card><h2>Trouble Spots</h2>
     <p class="muted">Hands you keep missing in a particular spot. In Practice they're flagged before you act; 3 right in a row clears one.</p>
@@ -1379,10 +1441,6 @@ function troubleCardHTML() {
       <div class="list">${active.map(x => row(x, false)).join('')}</div></details>` : '<p class="muted">No trouble spots right now.</p>'}
     ${cleared.length ? `<details class="fold" data-fold="cleared"${foldOpen.cleared ? ' open' : ''}><summary>Cleared (${cleared.length})</summary>
       <div class="list">${cleared.slice().sort((a, b) => (b.clearedAt || 0) - (a.clearedAt || 0)).map(x => row(x, true)).join('')}</div></details>` : ''}
-    ${across.length ? `<details class="fold" data-fold="across"${foldOpen.across ? ' open' : ''}><summary>Missed across spots (${across.length})</summary>
-      <div class="list">${across.map(([h, v]) => `<div class="item"><b style="min-width:38px">${esc(h)}</b><span class="grow muted">missed in ${v.size} different spots</span></div>`).join('')}</div>
-      <button class="btn block" style="margin-top:8px" data-across-drill>Drill these hands</button>
-      <div class="muted" style="margin-top:6px">Deals each hand in every spot you've missed it; each stays in until you get it right 3 times in a row.</div></details>` : ''}
     <button class="btn primary block" style="margin-top:10px" data-trouble-drill${active.length ? '' : ' disabled'}>Drill trouble spots only${active.length ? ` (${active.length})` : ''}</button>
     ${active.length ? '' : `<p class="muted" data-trouble-why style="margin-top:6px">Greyed out because nothing is flagged right now. A hand gets flagged in a spot when you miss it there 2 times in a row, or 3+ times and at least half the time. Getting it right 3 times in a row clears it.</p>`}
   </div>`;
@@ -1581,6 +1639,7 @@ function renderStats() {
     ${troubleCardHTML()}
     ${leakPatternsHTML(hist)}
     ${mistakeTypesHTML(hist)}
+    ${handLevelHTML(hist)}
     <div class="card"><h2>Leaks — spots with the most mistakes</h2>${leaks.length ? `<div class="list">${leaks.map(s => `<div class="item"><div class="grow"><button class="btn small" style="text-align:left" data-leak="${esc(s.set)}#${esc(s.slot)}">${esc(P.prettyKey(s.slot))}</button>
         <div class="muted">${esc(setName(s.set))} · missed ${Object.entries(s.hands).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([h, n]) => `${h}${n > 1 ? ' ×' + n : ''}`).join(', ')}</div></div><div class="leak-side"><div class="leak-pct" data-leak-pct title="${s.n - s.miss} of ${s.n} right"><b style="color:${(s.n - s.miss) / s.n < ok / tot ? 'var(--bad)' : 'var(--text)'}">${Math.round(100 * (s.n - s.miss) / s.n)}%</b><span class="muted">correct · ${s.n} hand${s.n > 1 ? 's' : ''}</span></div>
         <button class="btn small primary" data-leak-drill="${esc(s.set)}#${esc(s.slot)}">Drill spot</button>
@@ -1592,6 +1651,8 @@ function renderStats() {
   $('#sset').onchange = e => { statsSet = e.target.value; trendSpot = null; renderStats(); };
   document.querySelectorAll('#v-stats details[data-fold]').forEach(d => d.addEventListener('toggle', () => { foldOpen[d.dataset.fold] = d.open; }));
   foldStatsCards();
+  document.querySelectorAll('#v-stats [data-hf]').forEach(sl => sl.addEventListener('change', () => { handFilter[sl.dataset.hf] = sl.value; foldOpen.across = true; renderStats(); }));
+  document.querySelectorAll('#v-stats details[data-hand]').forEach(d => d.addEventListener('toggle', () => { foldOpen['hand' + d.dataset.hand] = d.open; }));
   document.querySelectorAll('#v-stats details[data-pattern]').forEach(d => d.addEventListener('toggle', () => { const x = patternsShown[+d.dataset.pattern]; if (x) foldOpen['pat' + x.type + x.ctx] = d.open; }));
   document.querySelectorAll('#v-stats details[data-errtype]').forEach(d => d.addEventListener('toggle', () => { foldOpen['err' + d.dataset.errtype] = d.open; }));
   if (trendSpot && !trendSpots(hist).some(x => x.k === trendSpot)) trendSpot = null;
@@ -1602,6 +1663,7 @@ $('#v-stats').addEventListener('click', e => {
   const tc = e.target.closest('[data-trend]');
   if (tc) { trendSpot = tc.dataset.trend || null; return renderStats(); }
   if (e.target.closest('[data-across-drill]')) return startListDrill(acrossItems, 'across');
+  const hd = e.target.closest('[data-hand-drill]'); if (hd) return startListDrill(handItems[hd.dataset.handDrill] || [], 'across');
   const pd = e.target.closest('[data-pattern-drill]');
   if (pd) { const x = patternsShown[+pd.dataset.patternDrill]; if (x) return startContextDrill(x.ctx, x.type, `${P.ERR_NAME[x.type]} · ${ctxLabel(x.ctx)}`); return; }
   const cd = e.target.closest('[data-ctx-drill]');
